@@ -19,8 +19,8 @@ are whole comments, and trailing ` # ...` comments, are ignored, so a comment ex
   `MOLE_SYSTEM_GIT_STUB="/usr/bin/git"` (lib/manage/update.sh), the shim tests `== /usr/bin/git || ...
   -ef /usr/bin/git ]]` and the derived real binary `$developer_dir/usr/bin/git` (lib/clean/purge_shared.sh),
   and comments.
-- README copies keep code blocks in English (.claude/rules/readme.md): every code line of a README_*.md, with
-  its `#` comment removed, must appear among the code lines of README.md. Only the comments are localized.
+- Upstream README copies keep the same code blocks as README_CN.md. The fork's
+  README.md has its own installation instructions and examples.
 
 An allowlist, when one is needed, only shrinks: a listed file that no longer matches fails until dropped.
 """
@@ -122,15 +122,16 @@ def problems(shell: dict[str, str], readmes: dict[str, str]) -> list[str]:
     for rel in sorted(set(GIT_SHIM_FILES) - hits["git"]):
         found.append(f"{rel}: listed for the git shim but no longer matches; drop the entry")
 
-    english = set(readme_code(readmes.get("README.md", "")))
-    if not english:
-        found.append("README.md: no code lines found; the README code-block check cannot judge the copies")
+    reference = "README_CN.md"
+    examples = set(readme_code(readmes.get(reference, "")))
+    if not examples:
+        found.append(f"{reference}: no code lines found; the README code-block check cannot judge the copies")
     for rel, text in sorted(readmes.items()):
-        if rel == "README.md":
+        if rel in {"README.md", reference}:
             continue
         for line in readme_code(text):
-            if line not in english:
-                found.append(f"{rel}: code line not in README.md, keep code blocks English: {line.strip()[:80]}")
+            if line not in examples:
+                found.append(f"{rel}: code line differs from {reference}: {line.strip()[:80]}")
     return found
 
 
@@ -184,7 +185,7 @@ def self_test() -> int:
         if problems(trial, readmes):
             print(f"self-test: {name} was reported but is allowed")
             failed = 1
-    copies = [r for r in readmes if r != "README.md"]
+    copies = sorted(r for r in readmes if r not in {"README.md", "README_CN.md"})
     if copies:
         trial = dict(readmes)
         trial[copies[0]] = readmes[copies[0]] + "\n```bash\nmo clean  # 清理\n清理完成，释放 2GB\n```\n"

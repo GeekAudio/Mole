@@ -432,9 +432,18 @@ _update_verify_installed_generation() {
         if [[ $probe_rc -eq 0 ]]; then
             installed_version=$(printf '%s\n' "$version_output" | awk 'NF {print $NF; exit}')
         fi
-        if [[ "$installed_channel" != "stable" || "$installed_version" != "${update_ref#V}" ]]; then
+        local expected_version="${update_ref#V}"
+        if [[ "$update_ref" =~ ^V[0-9]+\.[0-9]+\.[0-9]+-zh\.[0-9]+$ ]]; then
+            expected_version="${expected_version%-zh.*}"
+            local installed_release_tag=""
+            installed_release_tag=$(MOLE_CONFIG_DIR="$config_dir" get_install_release_tag 2> /dev/null || true)
+            if [[ "$installed_release_tag" != "$update_ref" ]]; then
+                verification_status=1
+            fi
+        fi
+        if [[ "$installed_channel" != "stable" || "$installed_version" != "$expected_version" ]]; then
             verification_status=1
-        else
+        elif [[ $verification_status -eq 0 ]]; then
             _MOLE_UPDATE_VERIFIED_VERSION="$installed_version"
         fi
     fi
