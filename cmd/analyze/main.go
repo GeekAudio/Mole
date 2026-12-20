@@ -15,28 +15,41 @@ import (
 	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/tw93/mole/internal/i18n"
 )
 
 var (
 	jsonMode = flag.Bool("json", false, "output analysis as JSON instead of TUI")
 )
 
+// parsedPaths holds the positional paths parseArgs collected. flag.Args() only
+// holds what followed the last flag, so it cannot be read after
+// interspersed parsing.
+var parsedPaths []string
+
+// scanPaths returns the positional paths parseArgs collected.
+func scanPaths() []string {
+	return parsedPaths
+}
+
 // usageText is the help every other Mole subcommand prints by hand. The Go flag
 // package would otherwise render "Usage of /usr/local/bin/analyze-go:", naming a
 // bundled binary the user never typed, so the text is written out here instead.
-const usageText = `用法：mo analyze [选项] [路径]
+const usageText = `Usage: mo analyze [OPTIONS] [PATH...]
 
-分析磁盘占用。不指定路径时，扫描并显示整台 Mac 的概览。
+Explore disk usage. Without PATH, scans a machine-wide overview.
 
-选项：
-  --json          以 JSON 输出分析结果
-  -h, --help      显示此帮助信息
+Options:
+  --json          Output the analysis as JSON (JSONL for multiple paths)
+  -h, --help      Show this help message
 
-示例：
-  mo analyze                 查看整台 Mac 的概览
-  mo analyze ~/Library       扫描指定目录
-  mo analyze --json /Volumes 以机器可读格式输出
+Examples:
+  mo analyze                     Machine-wide overview
+  mo analyze ~/Library           Scan one directory
+  mo analyze --json /Volumes     Machine-readable output
+  mo analyze --json ~/A ~/B      Scan multiple directories as JSONL
 `
 
 // parseArgs applies Mole's CLI conventions to the flag package: help goes to
@@ -50,25 +63,54 @@ func parseArgs(args []string, stdout, stderr io.Writer) (int, bool) {
 	flag.CommandLine.SetOutput(io.Discard)
 	flag.CommandLine.Usage = func() {}
 
-	err := flag.CommandLine.Parse(args)
+	paths, err := parseInterspersed(flag.CommandLine, args)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		_, _ = fmt.Fprint(stdout, usageText)
+		_, _ = fmt.Fprint(stdout, i18n.Text(usageText, usageTextZH))
 		return 0, false
 	case err != nil:
 		_, _ = fmt.Fprintln(stderr, err)
 		_, _ = fmt.Fprintln(stderr, "Use 'mo analyze --help' for usage information")
 		return 1, false
 	}
+	parsedPaths = paths
 	return 0, true
 }
 
+// parseInterspersed accepts flags on either side of a path, so
+// `mo analyze ~/Downloads --json` means the same as `mo analyze --json
+// ~/Downloads`. The flag package stops at the first positional; this parses,
+// takes that positional, and parses the rest again. A literal -- still ends
+// flags, so a path that starts with '-' is passed after it. Every flag here is
+// boolean, so an argument just before the stop point equal to -- can only be
+// the terminator; a flag that takes a value would need a stricter check.
+func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
+	var paths []string
+	rest := args
+	for {
+		if err := fs.Parse(rest); err != nil {
+			return nil, err
+		}
+		remaining := fs.Args()
+		consumed := len(rest) - len(remaining)
+		if consumed > 0 && rest[consumed-1] == "--" {
+			return append(paths, remaining...), nil
+		}
+		if len(remaining) == 0 {
+			return paths, nil
+		}
+		paths = append(paths, remaining[0])
+		rest = remaining[1:]
+	}
+}
+
 func main() {
+	i18n.EnableChinese()
 	if code, keepGoing := parseArgs(os.Args[1:], os.Stdout, os.Stderr); !keepGoing {
 		os.Exit(code)
 	}
 
-	abs, isOverview, err := resolveScanTarget(os.Getenv("MO_ANALYZE_PATH"), flag.Args())
+	targets, isOverview, err := resolveScanTargets(os.Getenv("MO_ANALYZE_PATH"), scanPaths(), *jsonMode)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -76,16 +118,16 @@ func main() {
 
 	go pruneAnalyzerCache()
 	if *jsonMode {
-		runJSONMode(abs, isOverview)
+		runJSONMode(targets, isOverview)
 	} else {
-		runTUIMode(abs, isOverview)
+		runTUIMode(targets[0], isOverview)
 	}
 }
 
-// resolveScanTarget decides which scan a given invocation asks for. Kept
-// separate from main so the overview-vs-directory routing has a test that fails
-// when it flips: an end-to-end overview scan measures the real /Applications
-// and /Library, which cost 106s of a single CI test file's 134s.
+// resolveScanTarget decides which scan a single-target invocation asks for.
+// Kept separate from main so the overview-vs-directory routing has a test that
+// fails when it flips: an end-to-end overview scan measures the real
+// /Applications and /Library, which cost 106s of a single CI test file's 134s.
 func resolveScanTarget(envPath string, args []string) (string, bool, error) {
 	target := envPath
 	if target == "" && len(args) > 0 {
@@ -105,6 +147,33 @@ func resolveScanTarget(envPath string, args []string) (string, bool, error) {
 	return abs, false, nil
 }
 
+// resolveScanTargets resolves one or more targets. Multiple positional paths
+// are accepted only in --json mode, where each path is emitted as one JSONL
+// line; the interactive TUI always browses a single root or the overview.
+func resolveScanTargets(envPath string, args []string, isJSON bool) ([]string, bool, error) {
+	if envPath != "" || len(args) <= 1 {
+		abs, isOverview, err := resolveScanTarget(envPath, args)
+		if err != nil {
+			return nil, false, err
+		}
+		return []string{abs}, isOverview, nil
+	}
+
+	if !isJSON {
+		return nil, false, errors.New("multiple paths are only supported with --json\nUse 'mo analyze --help' for usage information")
+	}
+
+	targets := make([]string, 0, len(args))
+	for _, arg := range args {
+		abs, err := filepath.Abs(arg)
+		if err != nil {
+			return nil, false, fmt.Errorf("cannot resolve %q: %v", arg, err)
+		}
+		targets = append(targets, abs)
+	}
+	return targets, false, nil
+}
+
 func runTUIMode(path string, isOverview bool) {
 	m := newModel(path, isOverview)
 	defer m.cancelBackgroundCacheWrites(nil)
@@ -117,7 +186,7 @@ func runTUIMode(path string, isOverview bool) {
 		m.startOverviewPrefetch(prefetchCtx)
 	}
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m)
 	final, err := p.Run()
 	if finalModel, ok := final.(model); ok {
 		m = finalModel
@@ -194,6 +263,7 @@ func createOverviewEntriesWithInsights(insightEntries []dirEntry) []dirEntry {
 
 	// Separate Home and ~/Library to avoid double counting.
 	if home != "" {
+		home = filepath.Clean(home)
 		entries = append(entries, dirEntry{Name: "Home", Path: home, IsDir: true, Size: -1})
 
 		userLibrary := filepath.Join(home, "Library")

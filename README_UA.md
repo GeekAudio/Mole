@@ -16,7 +16,7 @@
   <img src="./docs/img/big-mole.png" alt="Результати очищення Mole" width="1000" />
 </p>
 
-> 💡 Цей репозиторій містить безкоштовний CLI з відкритим кодом (`mo`). Хочете нативний застосунок? [Mole for Mac](https://mole.fit/) завантажується окремо: перегляд перед видаленням, перевірене прибирання залишків для понад 800 застосунків, обслуговування системи, детальний розбір диска, стан у реальному часі та керування вентиляторами на підтримуваних Mac. Для Windows є нативний застосунок [Mole for Windows](https://mole.fit/windows). `brew install mole` встановлює лише CLI.
+> 💡 У цьому репозиторії безкоштовний open-source CLI (`mo`), і `brew install mole` встановлює лише його. Нативний [застосунок Mole для Mac і Windows](https://mole.fit/) має більше функцій і простіший у використанні, завантажується окремо.
 
 ## Можливості
 
@@ -105,7 +105,7 @@ mo analyze /private/tmp      # Переглянути тимчасові тек�
 Щоб встановити конкретний реліз, передайте будь-який тег зі [сторінки релізів](https://github.com/tw93/mole/releases), з початковою `V` або без неї. Щоб стежити за гілкою розробки, передайте `main`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tw93/mole/main/install.sh | bash -s -- 1.51.0
+curl -fsSL https://raw.githubusercontent.com/tw93/mole/main/install.sh | bash -s -- 1.75.0
 curl -fsSL https://raw.githubusercontent.com/tw93/mole/main/install.sh | bash -s -- main
 ```
 
@@ -147,7 +147,7 @@ iwr -useb https://raw.githubusercontent.com/tw93/Mole/windows/quick-install.ps1 
 curl -fsSL https://raw.githubusercontent.com/tw93/Mole/linux/install.sh | bash
 ```
 
-Mole поширюється лише через Homebrew, цей репозиторій і [mole.fit](https://mole.fit/). `molemac.com`, `moleapp.net` і `molefit.com` не мають стосунку до Mole, а застосунок для Windows на `mole.bluecatbot.com` є окремим проєктом спільноти.
+Mole поширюється лише через Homebrew, цей репозиторій і [mole.fit](https://mole.fit/). `molemac.com`, `moleapp.net`, `molefit.com` і `macmole.fit` не мають стосунку до Mole, а застосунок для Windows на `mole.bluecatbot.com` є окремим проєктом спільноти.
 
 ## Безпека
 
@@ -223,7 +223,7 @@ Free space: 223.5GB (+4.5GB)
 
 `mo uninstall` видаляє встановлений застосунок разом із пов'язаними файлами, які Mole може однозначно до нього прив'язати. Спільні дані лишаються на місці, якщо ними ще користується інша встановлена копія. Якщо застосунок уже видалено, шукайте залишки через `mo clean`.
 
-Особисті дані, зокрема налаштування та плагіни, зберігаються за замовчуванням. Натисніть `D` у попередньому перегляді видалення, щоб вибрати окремі шляхи даних. З `mo uninstall --with-data` ці дані вибрано заздалегідь, крім профілів браузерів і контейнерів App Group; попередній перегляд показує їх окремо, а `D` і далі дозволяє зберегти будь-який шлях. Після видалення посилання на видалені шляхи в конфігураціях shell, Hook або MCP показуються лише як назва файлу й номер рядка; Mole не змінює ці конфігурації.
+Дані, збережені під ідентифікатором самого застосунку, як-от контейнер, налаштування та вебсховище, видаляються разом із ним; інші особисті дані, знайдені за назвою, зберігаються за замовчуванням, а `mo uninstall --keep-data` зберігає все. Натисніть `D` у попередньому перегляді видалення, щоб вибрати окремі шляхи даних. З `mo uninstall --with-data` ці дані вибрано заздалегідь, крім профілів браузерів і контейнерів App Group; попередній перегляд показує їх окремо, а `D` і далі дозволяє зберегти будь-який шлях. Після видалення посилання на видалені шляхи в конфігураціях shell, Hook або MCP показуються лише як назва файлу й номер рядка; Mole не змінює ці конфігурації.
 
 ```text
 $ mo uninstall
@@ -239,15 +239,17 @@ Files to be removed:
 ✓ Photoshop 2024, 4.20GB
   ✓ /Applications/Adobe Photoshop 2024/Adobe Photoshop 2024.app
 
+Personal data to remove:
+  ✓ ~/Library/Preferences/com.adobe.Photoshop.plist
+
 Personal data kept:
   ~/Library/Application Support/Adobe/Adobe Photoshop 2024
-  ~/Library/Preferences/com.adobe.Photoshop.plist
 
 D choose personal data
 
 ======================================================================
 Uninstall complete
-Removed 1 app, freed 4.20GB: Photoshop 2024
+Removed 1 app · 4.20GB: Photoshop 2024
 ======================================================================
 ```
 
@@ -324,10 +326,9 @@ Core 1  ███████████████░░░░  78.3%       F
 Core 2  ████████████░░░░░░░  62.1%       Avail   13.3 GB
 
 ▤ Disk                                   ⚡ Power
-Used    █████████████░░░░░░  67.2%       Level   ██████████████████  100%
-Free    156.3 GB                         Status  Charged
-Read    ▮▯▯▯▯  2.1 MB/s                  Health  Normal · 423 cycles
-Write   ▮▮▮▯▯  18.3 MB/s                 Temp    58°C · 1200 RPM
+INTR    ██████░░░  620G used, 306G free  Level   ██████████████████  100%
+Total   926G · APFS · 96G purgeable      Health  █████████████████░   96%
+I/O     ▮▯▯▯▯ R 2.1 · ▮▮▮▯▯ W 18.3 MB/s  AC 96W · Healthy · 423 cycles · 31°C
 
 ⇅ Network                                ▶ Processes
 Down    ▁▁█▂▁▁▁▁▁▁▁▁▇▆▅▂  0.54 MB/s      Zombies 3 · Chrome (4242) ×3
@@ -514,4 +515,4 @@ Raycast потребує одного ручного налаштування:
 
 ## Ліцензія
 
-Mole є відкритим програмним забезпеченням під ліцензією GPL-3.0; подробиці в [LICENSE](LICENSE). Будь-яка змінена версія, яку ви поширюєте, має залишатися під тією самою ліцензією. Якщо ви робите форк Mole, будь ласка, дайте йому іншу назву й зазначте Mole як першоджерело. [Mole for Mac](https://mole.fit) є окремим пропрієтарним застосунком, а Mole тут надовго.
+Mole є відкритим програмним забезпеченням під ліцензією GPL-3.0; подробиці в [LICENSE](LICENSE). Будь-яка змінена версія, яку ви поширюєте, має залишатися під тією самою ліцензією. Якщо ви робите форк Mole, будь ласка, дайте йому іншу назву й зазначте Mole як першоджерело; див. [TRADEMARK.md](TRADEMARK.md). [Mole for Mac](https://mole.fit) є окремим пропрієтарним застосунком, а Mole тут надовго.

@@ -43,7 +43,7 @@ jobs:
           fi
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -136,12 +136,12 @@ jobs:
             bin/SHA256SUMS
 
       - name: Create Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         if: inputs.release_tag != ''
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           name: ${{ format('Mole 中文版 {0}', inputs.release_tag) }}
-          body: 本版本自动合并了上游 tw93/Mole 的更新，并提供简体中文界面。
+          body: 本版本同步了上游 tw93/Mole 的更新，并提供简体中文界面。
           files: bin/*
           generate_release_notes: false
           draft: false

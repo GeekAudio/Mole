@@ -109,8 +109,7 @@ _update_lock_path_has_unsafe_ancestor() {
             (((8#$mode & 0002) == 0)) || return 0
         fi
         acl_listing=$(/bin/ls -lde "$probe" 2> /dev/null) || return 0
-        if printf '%s\n' "$acl_listing" |
-            /usr/bin/grep -Eq '^[[:space:]]+[0-9]+:.*[[:space:]]allow[[:space:]]'; then
+        if /usr/bin/grep -Eq '^[[:space:]]+[0-9]+:.*[[:space:]]allow[[:space:]]' <<< "$acl_listing"; then
             return 0
         fi
         [[ "$probe" == "/" ]] && break
@@ -147,7 +146,7 @@ _update_lock_prepare_dir() {
         /bin/chmod -N "$lock_dir" 2> /dev/null || return 1
         acl_listing=$(/bin/ls -lde "$lock_dir" 2> /dev/null) || return 1
     fi
-    if printf '%s\n' "$acl_listing" | /usr/bin/grep -Eq '^[[:space:]]+[0-9]+:'; then
+    if /usr/bin/grep -Eq '^[[:space:]]+[0-9]+:' <<< "$acl_listing"; then
         return 1
     fi
     if [[ "$use_sudo" == "true" ]]; then
@@ -1016,8 +1015,13 @@ check_for_updates() {
                 else
                     latest=$(get_latest_version_from_github)
                     [[ -n "$latest" ]] || latest=$(get_latest_version)
+                    local release_tag
+                    release_tag=$(get_install_release_tag)
+                    if [[ -n "$release_tag" ]]; then
+                        installed="${release_tag#[Vv]}"
+                    fi
                 fi
-                [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+                [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-zh\.[0-9]+)?$ ]] || exit 0
                 if [[ "$installed" != "$latest" && "$(printf '%s\n' "$installed" "$latest" | sort -V | head -1)" == "$installed" ]]; then
                     message="Update $latest available, run mo update"
                 fi
@@ -1038,9 +1042,14 @@ run_mole_command() {
     fi
     for arg in "$@"; do
         case "$arg" in
+            --) break ;;
             --json | -json | --json=* | -json=* | --ndjson | --watch | -watch | --watch=* | -watch=* | --help | -h | --version | -V | --list | --list=*) exec "$@" ;;
         esac
     done
+    # OSC 7501 (#2072): name Mole to the terminal for the whole interactive run.
+    # A terminal drops a working record when the process exits, so no clear;
+    # clean then reports its own finer states.
+    mole_report_program_status working
     # Without perl, or with a target bash cannot launch (missing, not
     # executable, or a #! line naming a missing interpreter), run the plain
     # exec: bash then prints its own error and returns its own status, exactly
@@ -1188,6 +1197,12 @@ show_version() {
             printf 'Channel: Nightly (%s)\n' "$commit" 2> /dev/null || return 0
         else
             printf 'Channel: Nightly\n' 2> /dev/null || return 0
+        fi
+    elif [[ "$channel" == "stable" ]]; then
+        local release_tag
+        release_tag=$(get_install_release_tag)
+        if [[ -n "$release_tag" ]]; then
+            printf 'Release: %s\n' "$release_tag" 2> /dev/null || return 0
         fi
     fi
     printf 'macOS: %s\n' "$os_ver" 2> /dev/null || return 0
@@ -1500,7 +1515,7 @@ update_mole() (
             printf '%s\n' "$filtered_output"
         fi
 
-        if ! printf '%s\n' "$output" | grep -Eq "Updated to latest version|Already on latest version"; then
+        if ! grep -Eq "Updated to latest version|Already on latest version" <<< "$output"; then
             local new_version
             new_version=$(printf '%s\n' "$output" | sed -n 's/.*-> \([^[:space:]]\{1,\}\).*/\1/p' | head -1)
             if [[ -z "$new_version" ]]; then
@@ -1518,7 +1533,7 @@ update_mole() (
             [[ "$nightly_update" == "true" ]] || mole_print_release_highlights "${new_version:-}"
         else
             printf '\n'
-            if printf '%s\n' "$output" | grep -q "Updated to latest version"; then
+            if grep -q "Updated to latest version" <<< "$output"; then
                 log_operation "update" "REBUILT" "${mole_path:-mole}" "updated to ${fallback_version:-unknown}"
                 [[ "$nightly_update" == "true" ]] || mole_print_release_highlights "${fallback_version:-}"
             fi

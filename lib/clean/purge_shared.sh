@@ -62,7 +62,12 @@ readonly MOLE_PURGE_DEFAULT_SEARCH_PATHS=(
     "$HOME/Repos"
     "$HOME/Development"
     "$HOME/Developer"
-    "$HOME/Library/CloudStorage"
+    # File Provider roots (~/Library/CloudStorage) and iCloud Drive stay out of
+    # default discovery: provider trees materialize directory inodes while
+    # keeping inner files such as .git/index dataless, so automatic walks stall
+    # hydrating cloud metadata and risk cross-device cleanup. Users who want a
+    # cloud project scanned can still list it in ~/.config/mole/purge_paths,
+    # where [cloud] guards remain active.
     # AI agent worktree containers. These sit under dot directories, which
     # discover_project_dirs cannot reach: it globs "$HOME"/*/ and
     # is_project_container rejects any basename starting with a dot. Listing
@@ -307,6 +312,25 @@ mole_dir_has_cachedir_tag() {
     [[ "$signature" == "$MOLE_CACHEDIR_TAG_SIGNATURE" ]]
 }
 
+# A cache directory tag says "leave this out of backups", not "this can be
+# rebuilt": restic, borg and Kopia users tag a Downloads or VM folder with it.
+# So the tag proves build output only under a purge target name, or when the
+# tool that wrote it says so (Cargo for a custom target directory, SwiftPM for
+# a --scratch-path), as Mole Mac and Mole for Windows read it (2026-11-28).
+mole_cachedir_tag_proves_build_output() {
+    local dir="${1%/}"
+    local base="${dir##*/}"
+    local target
+    mole_dir_has_cachedir_tag "$dir" || return 1
+    for target in "${MOLE_PURGE_TARGETS[@]}"; do
+        [[ "$base" != "$target" ]] || return 0
+    done
+    # The writers put their name in the comment under the signature; a bounded
+    # read keeps a huge tag file from holding the scan.
+    LC_ALL=C /usr/bin/head -c 1024 "$dir/$MOLE_CACHEDIR_TAG_NAME" 2> /dev/null |
+        LC_ALL=C /usr/bin/grep -e 'created by cargo' -e 'Swift Package Manager' > /dev/null
+}
+
 mole_purge_quick_hint_target_names() {
     local target
     local excluded
@@ -347,8 +371,8 @@ mole_purge_resolve_path_case() {
 }
 
 # Whether BSD find knows the dataless file flag (macOS 10.15 and later). The
-# answer is memoized per process; a signal during the probe is returned so the
-# caller can stop, and any other failure means "no", which keeps the old walk.
+# answer is memoized per process. Report a timeout separately so a caller can
+# keep a target when support is unknown, and propagate signals.
 mole_find_knows_dataless() {
     if [[ -z "${_MOLE_FIND_KNOWS_DATALESS:-}" ]]; then
         local probe_rc=0
@@ -357,10 +381,13 @@ mole_find_knows_dataless() {
         mole_rc_signal "$probe_rc" && return "$probe_rc"
         if [[ $probe_rc -eq 0 ]]; then
             _MOLE_FIND_KNOWS_DATALESS=yes
+        elif mole_rc_timeout "$probe_rc"; then
+            _MOLE_FIND_KNOWS_DATALESS="timeout"
         else
             _MOLE_FIND_KNOWS_DATALESS=no
         fi
     fi
+    [[ "$_MOLE_FIND_KNOWS_DATALESS" != timeout ]] || return 124
     [[ "$_MOLE_FIND_KNOWS_DATALESS" == yes ]]
 }
 

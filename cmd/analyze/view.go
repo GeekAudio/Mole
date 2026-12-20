@@ -9,10 +9,21 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode"
+
+	"github.com/tw93/mole/internal/i18n"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // View renders the TUI.
-func (m model) View() string {
+func (m model) View() tea.View {
+	view := tea.NewView(m.viewContent())
+	view.AltScreen = true
+	return view
+}
+
+func (m model) viewContent() string {
 	var b strings.Builder
 	fmt.Fprintln(&b)
 
@@ -26,22 +37,25 @@ func (m model) View() string {
 	if m.inOverviewMode() {
 		freeLabel := ""
 		if m.diskFree > 0 {
-			freeLabel = fmt.Sprintf("  %s（剩余 %s）%s", colorGray, humanizeBytes(m.diskFree), colorReset)
+			freeLabel = fmt.Sprintf(i18n.Text("  %s(%s free)%s", "  %s（剩余 %s）%s"), colorGray, humanizeBytes(m.diskFree), colorReset)
 		}
-		fmt.Fprintf(&b, "%s磁盘分析%s%s\n", colorPurpleBold, colorReset, freeLabel)
+		fmt.Fprintf(&b, i18n.Text("%sAnalyze Disk%s%s\n", "%s磁盘分析%s%s\n"), colorPurpleBold, colorReset, freeLabel)
 		if m.localSnapshotCount > 0 {
-			snapshotLabel := "个快照"
+			snapshotLabel := i18n.Text("snapshot", "个快照")
+			if m.localSnapshotCount != 1 {
+				snapshotLabel = i18n.Text("snapshots", "个快照")
+			}
 			freshnessLabel := ""
 			if !m.localSnapshotFresh {
-				freshnessLabel = " · 上次成功检查"
+				freshnessLabel = i18n.Text(" · last successful check", " · 上次成功检查")
 			}
-			fmt.Fprintf(&b, "%s%d %s · 仅快照占用未计入下方%s%s\n",
+			fmt.Fprintf(&b, i18n.Text("%s%d local %s · snapshot-only space is not listed below%s%s\n", "%s%d %s · 仅快照占用未计入下方%s%s\n"),
 				colorGray, m.localSnapshotCount, snapshotLabel, freshnessLabel, colorReset)
 		}
 		if m.overviewScanning {
 			if allOverviewEntriesPending(m.entries) {
-				fmt.Fprintf(&b, "%s选择要查看的位置：%s  ", colorGray, colorReset)
-				fmt.Fprintf(&b, "%s%s%s%s 正在分析磁盘占用……\n\n",
+				fmt.Fprintf(&b, i18n.Text("%sSelect a location to explore:%s  ", "%s选择要查看的位置：%s  "), colorGray, colorReset)
+				fmt.Fprintf(&b, i18n.Text("%s%s%s%s Analyzing disk usage...\n\n", "%s%s%s%s 正在分析磁盘占用……\n\n"),
 					colorCyan, colorBold, spinnerFrames[m.spinner], colorReset)
 			} else {
 				m.writeOverviewStatus(&b)
@@ -50,13 +64,27 @@ func (m model) View() string {
 			if hasPendingOverviewEntries(m.entries) {
 				m.writeOverviewStatus(&b)
 			} else {
-				fmt.Fprintf(&b, "%s选择要查看的位置：%s\n\n", colorGray, colorReset)
+				fmt.Fprintf(&b, i18n.Text("%sSelect a location to explore:%s\n\n", "%s选择要查看的位置：%s\n\n"), colorGray, colorReset)
 			}
 		}
 	} else {
-		fmt.Fprintf(&b, "%s磁盘分析%s  %s%s%s", colorPurpleBold, colorReset, colorGray, displayPath(m.path), colorReset)
+		shownPath := displayPath(m.path)
+		totalLabel := ""
 		if !m.scanning || m.totalSize > 0 {
-			fmt.Fprintf(&b, "  |  总计：%s", measuredSizeLabel(m.totalSize, m.scanState))
+			totalLabel = measuredSizeLabel(m.totalSize, m.scanState)
+		}
+		if m.width > 0 {
+			suffixWidth := 0
+			if totalLabel != "" {
+				suffixWidth = displayWidth(i18n.Text("  |  Total: ", "  |  总计：")) + displayWidth(totalLabel)
+			}
+			if avail := m.width - displayWidth(i18n.Text("Analyze Disk  ", "磁盘分析  ")) - suffixWidth; avail >= 12 {
+				shownPath = truncateMiddle(shownPath, avail)
+			}
+		}
+		fmt.Fprintf(&b, i18n.Text("%sAnalyze Disk%s  %s%s%s", "%s磁盘分析%s  %s%s%s"), colorPurpleBold, colorReset, colorGray, shownPath, colorReset)
+		if totalLabel != "" {
+			fmt.Fprintf(&b, i18n.Text("  %s|%s  Total: %s", "  %s|%s  总计：%s"), colorGray, colorReset, totalLabel)
 		}
 		fmt.Fprintf(&b, "\n\n")
 	}
@@ -72,13 +100,13 @@ func (m model) View() string {
 		// "0 items removed" there reads as a stalled delete; say what is happening
 		// instead, and show the tally only once it means something.
 		if count > 0 {
-			fmt.Fprintf(&b, "%s%s%s%s 正在移至废纸篓：%s%s 个项目%s，正在处理……\n",
+			fmt.Fprintf(&b, i18n.Text("%s%s%s%s Moving to Trash: %s%s items%s moved, please wait...\n", "%s%s%s%s 正在移至废纸篓：%s%s 个项目%s，正在处理……\n"),
 				colorCyan, colorBold,
 				spinnerFrames[m.spinner],
 				colorReset,
 				colorYellow, formatNumber(count), colorReset)
 		} else {
-			fmt.Fprintf(&b, "%s%s%s%s 正在移至废纸篓，请稍候……\n",
+			fmt.Fprintf(&b, i18n.Text("%s%s%s%s Moving to Trash, please wait...\n", "%s%s%s%s 正在移至废纸篓，请稍候……\n"),
 				colorCyan, colorBold,
 				spinnerFrames[m.spinner],
 				colorReset)
@@ -104,7 +132,7 @@ func (m model) View() string {
 			progressPrefix = fmt.Sprintf(" %s%.0f%%%s", colorCyan, percent, colorReset)
 		}
 
-		statusLine := fmt.Sprintf("%s%s%s%s 正在扫描%s：%s%s 个文件%s，%s%s 个目录%s，%s%s%s",
+		statusLine := fmt.Sprintf(i18n.Text("%s%s%s%s Scanning%s: %s%s files%s, %s%s dirs%s, %s%s%s", "%s%s%s%s 正在扫描%s：%s%s 个文件%s，%s%s 个目录%s，%s%s%s"),
 			colorCyan, colorBold,
 			spinnerFrames[m.spinner],
 			colorReset,
@@ -143,7 +171,7 @@ func (m model) View() string {
 			return b.String()
 		}
 		if showingCachedView {
-			fmt.Fprintf(&b, "%s正在刷新，暂时显示缓存结果……%s\n\n", colorGray, colorReset)
+			fmt.Fprintf(&b, i18n.Text("%sShowing cached results while refreshing...%s\n\n", "%s正在刷新，暂时显示缓存结果……%s\n\n"), colorGray, colorReset)
 		} else {
 			fmt.Fprintln(&b)
 		}
@@ -155,22 +183,26 @@ func (m model) View() string {
 			if m.largeFiltering {
 				cursor = "▌"
 			}
-			fmt.Fprintf(&b, "  %s筛选：%s %s%s  %s（%d 项）%s\n\n",
+			fmt.Fprintf(&b, i18n.Text("  %sFilter:%s %s%s  %s(%d matches)%s\n\n", "  %s筛选：%s %s%s  %s（%d 项）%s\n\n"),
 				colorCyan, colorReset, m.largeFilter, cursor,
 				colorGray, len(m.largeFiles), colorReset)
 		}
 		if len(m.largeFiles) == 0 {
 			if m.largeFilter != "" {
-				fmt.Fprintf(&b, "  没有匹配项：%q\n", m.largeFilter)
+				fmt.Fprintf(&b, i18n.Text("  No matches for %q\n", "  没有匹配项：%q\n"), m.largeFilter)
+			} else if m.scanErr != "" {
+				m.writeScanErr(&b)
 			} else {
-				fmt.Fprintln(&b, "  未找到大文件")
+				fmt.Fprintln(&b, i18n.Text("  No large files found", "  未找到大文件"))
 			}
 		} else {
-			viewport := calculateViewport(m.height, true)
+			viewport := m.listViewport(true)
 			start := max(m.largeOffset, 0)
 			end := min(start+viewport, len(m.largeFiles))
 			maxLargeSize := maxLargeFileSize(m.largeFiles)
+			barW := calculateBarWidth(m.width)
 			nameWidth := calculateNameWidth(m.width)
+			divider := fmt.Sprintf("%s|%s", colorGray, colorReset)
 			for idx := start; idx < end; idx++ {
 				file := m.largeFiles[idx]
 				shortPath := displayPath(file.Path)
@@ -182,7 +214,7 @@ func (m model) View() string {
 				numColor := ""
 
 				isMultiSelected := m.largeMultiSelected != nil && m.largeMultiSelected[file.Path]
-				selectIcon := "○"
+				selectIcon := fmt.Sprintf("%s○%s", colorGray, colorReset)
 				if isMultiSelected {
 					selectIcon = fmt.Sprintf("%s●%s", colorGreen, colorReset)
 					nameColor = colorGreen
@@ -197,9 +229,9 @@ func (m model) View() string {
 					numColor = colorCyan
 				}
 				size := humanizeBytes(file.Size)
-				bar := coloredProgressBar(file.Size, maxLargeSize, 0)
-				fmt.Fprintf(&b, "%s%s %s%2d.%s %s  |  📄 %s%s%s  %s%10s%s\n",
-					entryPrefix, selectIcon, numColor, idx+1, colorReset, bar, nameColor, paddedPath, colorReset, sizeColor, size, colorReset)
+				bar := coloredProgressBar(file.Size, maxLargeSize, 0, barW)
+				fmt.Fprintf(&b, "%s%s %s%2d.%s %s  %s  📄 %s%s%s  %s%10s%s\n",
+					entryPrefix, selectIcon, numColor, idx+1, colorReset, bar, divider, nameColor, paddedPath, colorReset, sizeColor, size, colorReset)
 			}
 		}
 	} else {
@@ -208,22 +240,29 @@ func (m model) View() string {
 			if m.entryFiltering {
 				cursor = "▌"
 			}
-			fmt.Fprintf(&b, "  %s筛选：%s %s%s  %s（%d 项）%s\n\n",
+			fmt.Fprintf(&b, i18n.Text("  %sFilter:%s %s%s  %s(%d matches)%s\n\n", "  %s筛选：%s %s%s  %s（%d 项）%s\n\n"),
 				colorCyan, colorReset, m.entryFilter, cursor,
 				colorGray, len(m.entries), colorReset)
 		}
 		if len(m.entries) == 0 {
 			if !m.inOverviewMode() && m.entryFilter != "" {
-				fmt.Fprintf(&b, "  没有匹配项：%q\n", m.entryFilter)
+				fmt.Fprintf(&b, i18n.Text("  No matches for %q\n", "  没有匹配项：%q\n"), m.entryFilter)
+			} else if !m.inOverviewMode() && m.scanErr != "" {
+				m.writeScanErr(&b)
 			} else {
-				fmt.Fprintln(&b, "  空目录")
+				fmt.Fprintln(&b, i18n.Text("  Empty directory", "  空目录"))
 			}
 		} else {
 			if m.inOverviewMode() {
 				maxSize := maxDirEntrySize(m.entries)
 				totalSize := m.totalSize
+				barW := calculateBarWidth(m.width)
 				// Overview labels are short; fixed width keeps layout stable.
 				nameWidth := 22
+				if m.width > 0 {
+					nameWidth = min(nameWidth, max(1, m.width-30-barW))
+				}
+				divider := fmt.Sprintf("%s|%s", colorGray, colorReset)
 				displayNum := 0
 				for idx, entry := range m.entries {
 					sizeVal := entry.Size
@@ -239,13 +278,14 @@ func (m model) View() string {
 					} else {
 						percent = 0
 					}
-					percentStr := formatPercent(percent, totalSize > 0 && sizeVal >= 0 && entry.State == scanComplete && m.scanState == scanComplete)
-					bar := coloredProgressBar(barValue, maxSize, percent)
+					percentKnown := totalSize > 0 && sizeVal >= 0 && entry.State == scanComplete && m.scanState == scanComplete
+					percentStr := formatPercent(percent, percentKnown)
+					bar := coloredProgressBar(barValue, maxSize, percent, barW)
 					// Pending rows reuse the list view's scanning idiom: the
 					// animated spinner keeps the row visibly alive, and the
 					// string is exactly 10 display columns, flush with the
 					// right-aligned sizes (a static placeholder read as stuck).
-					sizeText := fmt.Sprintf("%s 扫描中", spinnerFrames[m.spinner])
+					sizeText := fmt.Sprintf(i18n.Text("%s scanning", "%s 扫描中"), spinnerFrames[m.spinner])
 					sizeColor := colorCyan
 					if sizeVal >= 0 {
 						sizeText = sizeColumn(measuredSizeLabel(sizeVal, entry.State))
@@ -260,6 +300,9 @@ func (m model) View() string {
 					nameSegment := paddedName
 					numColor := ""
 					percentColor := ""
+					if !percentKnown {
+						percentColor = colorGray
+					}
 					if idx == m.selected {
 						entryPrefix = fmt.Sprintf(" %s%s▶%s ", colorCyan, colorBold, colorReset)
 						nameSegment = fmt.Sprintf("%s%s%s", colorCyan, paddedName, colorReset)
@@ -275,26 +318,58 @@ func (m model) View() string {
 					hintLabel := ""
 					if unusedTime := formatUnusedTime(entry.LastAccess); unusedTime != "" {
 						hintLabel = fmt.Sprintf("%s%s%s", colorGray, unusedTime, colorReset)
+						if m.width > 0 && m.width < nameWidth+barW+32+displayWidth(hintLabel) {
+							hintLabel = ""
+						}
 					}
 
 					if hintLabel == "" {
-						fmt.Fprintf(&b, "%s%s%2d.%s %s %s%s%s  |  %s %s%10s%s\n",
+						fmt.Fprintf(&b, "%s%s%2d.%s %s %s%s%s  %s  %s %s%10s%s\n",
 							entryPrefix, numColor, displayIndex, colorReset, bar, percentColor, percentStr, colorReset,
-							nameSegment, sizeColor, sizeText, colorReset)
+							divider, nameSegment, sizeColor, sizeText, colorReset)
 					} else {
-						fmt.Fprintf(&b, "%s%s%2d.%s %s %s%s%s  |  %s %s%10s%s  %s\n",
+						fmt.Fprintf(&b, "%s%s%2d.%s %s %s%s%s  %s  %s %s%10s%s  %s\n",
 							entryPrefix, numColor, displayIndex, colorReset, bar, percentColor, percentStr, colorReset,
-							nameSegment, sizeColor, sizeText, colorReset, hintLabel)
+							divider, nameSegment, sizeColor, sizeText, colorReset, hintLabel)
 					}
 				}
 			} else {
 				maxSize := maxDirEntrySize(m.entries)
 
-				viewport := calculateViewport(m.height, false)
+				viewport := m.listViewport(false)
 				indexWidth := max(2, len(strconv.Itoa(len(m.entries))))
-				nameWidth := calculateNameWidth(m.width) - (indexWidth - 2)
+				barW := calculateBarWidth(m.width)
+				nameWidth := max(1, calculateNameWidth(m.width)-(indexWidth-2))
 				start := max(m.offset, 0)
 				end := min(start+viewport, len(m.entries))
+				// On medium terminals (90-121 cols), calculateNameWidth expands
+				// up to 60 cols before leaving room for trailing hints (🧹/>1yr).
+				// Reserve just enough space for visible hints while keeping at
+				// least 24 cols for the name column.
+				var hintBuf [64]string
+				var visibleHints []string
+				if m.width >= 90 {
+					visibleCount := end - start
+					if visibleCount <= len(hintBuf) {
+						visibleHints = hintBuf[:visibleCount]
+					} else {
+						visibleHints = make([]string, visibleCount)
+					}
+					maxHintWidth := 0
+					for idx := start; idx < end; idx++ {
+						label := entryHintLabel(m.entries[idx])
+						visibleHints[idx-start] = label
+						if hw := displayWidth(label); hw > maxHintWidth {
+							maxHintWidth = hw
+						}
+					}
+					if maxHintWidth > 0 {
+						overflow := (indexWidth - 2) + nameWidth + barW + 37 + maxHintWidth - m.width
+						if overflow > 0 {
+							nameWidth = max(24, nameWidth-overflow)
+						}
+					}
+				}
 
 				for idx := start; idx < end; idx++ {
 					entry := m.entries[idx]
@@ -310,19 +385,20 @@ func (m model) View() string {
 					if m.totalSize > 0 && entry.Size >= 0 {
 						percent = float64(entry.Size) / float64(m.totalSize) * 100
 					}
-					percentStr := formatPercent(percent, entry.Size >= 0 && m.totalSize > 0 && entry.State == scanComplete && m.scanState == scanComplete)
+					percentKnown := entry.Size >= 0 && m.totalSize > 0 && entry.State == scanComplete && m.scanState == scanComplete
+					percentStr := formatPercent(percent, percentKnown)
 
-					bar := coloredProgressBar(sizeValue, maxSize, percent)
+					bar := coloredProgressBar(sizeValue, maxSize, percent, barW)
 
 					sizeColor := sizeColorForPercent(percent)
 					size := sizeColumn(measuredSizeLabel(entry.Size, entry.State))
 					if entry.Size < 0 {
-						size = fmt.Sprintf("%s 扫描中", spinnerFrames[m.spinner])
+						size = fmt.Sprintf("%s %s", spinnerFrames[m.spinner], i18n.Text("scanning", "扫描中"))
 						sizeColor = colorCyan
 					}
 
 					isMultiSelected := m.multiSelected != nil && m.multiSelected[entry.Path]
-					selectIcon := "○"
+					selectIcon := fmt.Sprintf("%s○%s", colorGray, colorReset)
 					nameColor := ""
 					if isMultiSelected {
 						selectIcon = fmt.Sprintf("%s●%s", colorGreen, colorReset)
@@ -336,6 +412,9 @@ func (m model) View() string {
 					}
 					numColor := ""
 					percentColor := ""
+					if !percentKnown {
+						percentColor = colorGray
+					}
 					if idx == m.selected {
 						entryPrefix = fmt.Sprintf(" %s%s▶%s ", colorCyan, colorBold, colorReset)
 						if !isMultiSelected {
@@ -348,8 +427,16 @@ func (m model) View() string {
 
 					displayIndex := idx + 1
 
-					hintLabel := entryHintLabel(entry)
-					activityMarker := "|"
+					var hintLabel string
+					if visibleHints != nil {
+						hintLabel = visibleHints[idx-start]
+					} else {
+						hintLabel = entryHintLabel(entry)
+					}
+					if m.width > 0 && m.width < (indexWidth-2)+nameWidth+barW+37+displayWidth(hintLabel) {
+						hintLabel = ""
+					}
+					activityMarker := fmt.Sprintf("%s|%s", colorGray, colorReset)
 					if entry.IsDir && m.liveScanningPaths != nil && m.liveScanningPaths[entry.Path] {
 						activityMarker = fmt.Sprintf("%s%s%s%s", colorCyan, colorBold, spinnerFrames[m.spinner], colorReset)
 					}
@@ -369,46 +456,7 @@ func (m model) View() string {
 	}
 
 	fmt.Fprintln(&b)
-	if m.inOverviewMode() {
-		if len(m.history) > 0 {
-			fmt.Fprintf(&b, "%s↑↓←→ 移动 | 回车打开 | R 刷新 | O 打开 | P 预览 | F 文件 | Esc 返回 | Q/Ctrl+C 退出%s\n", colorGray, colorReset)
-		} else {
-			fmt.Fprintf(&b, "%s↑↓ 移动 | 回车选择 | R 刷新 | O 打开 | P 预览 | F 文件 | Esc/Q 退出%s\n", colorGray, colorReset)
-		}
-	} else if m.showLargeFiles {
-		if m.largeFiltering {
-			fmt.Fprintf(&b, "%s输入筛选内容 | 回车应用 | Esc 清除 | Ctrl+C 退出%s\n", colorGray, colorReset)
-		} else if m.largeFilter != "" {
-			fmt.Fprintf(&b, "%s↑↓ 移动 | 空格选择 | / 编辑 | Esc 清除筛选 | O 打开 | P 预览 | F 文件 | ⌫ 删除 | Q 退出%s\n", colorGray, colorReset)
-		} else {
-			selectCount := len(m.largeMultiSelected)
-			if selectCount > 0 {
-				fmt.Fprintf(&b, "%s↑↓ 移动 | 空格选择 | / 筛选 | R 刷新 | O 打开 | P 预览 | F 文件 | ⌫ 删除 %d 项 | Esc 返回 | Q/Ctrl+C 退出%s\n", colorGray, selectCount, colorReset)
-			} else {
-				fmt.Fprintf(&b, "%s↑↓ 移动 | 空格选择 | / 筛选 | R 刷新 | O 打开 | P 预览 | F 文件 | ⌫ 删除 | Esc 返回 | Q/Ctrl+C 退出%s\n", colorGray, colorReset)
-			}
-		}
-	} else if m.entryFiltering {
-		fmt.Fprintf(&b, "%s输入筛选内容 | 回车应用 | Esc 清除 | Ctrl+C 退出%s\n", colorGray, colorReset)
-	} else if m.entryFilter != "" {
-		fmt.Fprintf(&b, "%s↑↓←→ 移动 | 回车打开 | 空格选择 | / 编辑 | Esc 清除筛选 | O 打开 | P 预览 | F 文件 | ⌫ 删除 | Q 退出%s\n", colorGray, colorReset)
-	} else {
-		largeFileCount := len(m.largeFiles)
-		selectCount := len(m.multiSelected)
-		if selectCount > 0 {
-			if largeFileCount > 0 {
-				fmt.Fprintf(&b, "%s↑↓←→ 移动 | 空格选择 | 回车打开 | / 筛选 | R 刷新 | O 打开 | P 预览 | F 文件 | ⌫ 删除 %d 项 | T 前 %d 项 | Esc 返回 | Q/Ctrl+C 退出%s\n", colorGray, selectCount, largeFileCount, colorReset)
-			} else {
-				fmt.Fprintf(&b, "%s↑↓←→ 移动 | 空格选择 | 回车打开 | / 筛选 | R 刷新 | O 打开 | P 预览 | F 文件 | ⌫ 删除 %d 项 | Esc 返回 | Q/Ctrl+C 退出%s\n", colorGray, selectCount, colorReset)
-			}
-		} else {
-			if largeFileCount > 0 {
-				fmt.Fprintf(&b, "%s↑↓←→ 移动 | 空格选择 | 回车打开 | / 筛选 | R 刷新 | O 打开 | P 预览 | F 文件 | ⌫ 删除 | T 前 %d 项 | Esc 返回 | Q/Ctrl+C 退出%s\n", colorGray, largeFileCount, colorReset)
-			} else {
-				fmt.Fprintf(&b, "%s↑↓←→ 移动 | 空格选择 | 回车打开 | / 筛选 | R 刷新 | O 打开 | P 预览 | F 文件 | ⌫ 删除 | Esc 返回 | Q/Ctrl+C 退出%s\n", colorGray, colorReset)
-			}
-		}
-	}
+	fmt.Fprintf(&b, "%s%s%s\n", colorGray, m.footerLine(), colorReset)
 	if m.deleteConfirm && m.deleteTarget != nil {
 		fmt.Fprintln(&b)
 		var deleteCount int
@@ -437,30 +485,59 @@ func (m model) View() string {
 		}
 
 		if deleteCount > 1 {
-			fmt.Fprintf(&b, "%s移至废纸篓：%s %d 个项目，占用 %s  %s回车确认 | ESC 取消%s\n",
+			fmt.Fprintf(&b, i18n.Text("%sMove to Trash:%s %d items, %s  %sPress Enter to confirm  |  ESC cancel%s\n", "%s移至废纸篓：%s %d 个项目，占用 %s  %s回车确认 | ESC 取消%s\n"),
 				colorRed, colorReset,
 				deleteCount, measuredSizeLabel(totalDeleteSize, deleteState),
 				colorGray, colorReset)
 		} else {
-			fmt.Fprintf(&b, "%s移至废纸篓：%s %s，占用 %s  %s回车确认 | ESC 取消%s\n",
+			fmt.Fprintf(&b, i18n.Text("%sMove to Trash:%s %s, %s  %sPress Enter to confirm  |  ESC cancel%s\n", "%s移至废纸篓：%s %s，占用 %s  %s回车确认 | ESC 取消%s\n"),
 				colorRed, colorReset,
 				m.entryDisplayName(*m.deleteTarget), measuredSizeLabel(m.deleteTarget.Size, m.deleteTarget.State),
 				colorGray, colorReset)
 		}
 		if deleteCount > 1 && hasAppBundle {
-			fmt.Fprintf(&b, "%s这里只会将应用移至废纸篓。使用 mo uninstall <应用> 可同时删除支持文件。%s\n",
+			fmt.Fprintf(&b, i18n.Text("%sOnly the app bundle moves to Trash. Use mo uninstall <App> to also remove support files.%s\n", "%s这里只会将应用移至废纸篓。使用 mo uninstall <应用> 可同时删除支持文件。%s\n"),
 				colorYellow, colorReset)
 		} else if deleteCount <= 1 && isAppBundleEntry(*m.deleteTarget) {
-			fmt.Fprintf(&b, "%s这里只会将应用移至废纸篓。使用 %s 可同时删除支持文件。%s\n",
+			fmt.Fprintf(&b, i18n.Text("%sApp bundle: only the bundle moves to Trash. Use %s to also remove its support files.%s\n", "%s这里只会将应用移至废纸篓。使用 %s 可同时删除支持文件。%s\n"),
 				colorYellow, uninstallCommandForApp(m.deleteTarget.Name), colorReset)
+		}
+	} else if lines := m.deleteNoticeLines(); len(lines) > 0 {
+		fmt.Fprintln(&b)
+		for _, line := range lines {
+			fmt.Fprintf(&b, "%s%s%s\n", colorYellow, line, colorReset)
 		}
 	}
 	return b.String()
 }
 
+// deleteNoticeLines wraps the Trash result notice to the terminal width. The
+// renderer clips each line at the right edge, so one long line hid the refusal
+// reason or log warning that follows a long path.
+func (m model) deleteNoticeLines() []string {
+	if m.deleteNotice == "" || m.inOverviewMode() || (m.deleteConfirm && m.deleteTarget != nil) {
+		return nil
+	}
+	notice := m.deleteNotice
+	if m.width > 0 {
+		notice = ansi.Wrap(notice, m.width, "/")
+	}
+	return strings.Split(notice, "\n")
+}
+
+// listViewport is calculateViewport less the rows the delete notice takes, so
+// the notice does not push the header off the top of the screen.
+func (m model) listViewport(isLargeFiles bool) int {
+	height := m.height
+	if lines := len(m.deleteNoticeLines()); lines > 0 && height > 0 {
+		height = max(height-lines-1, 1)
+	}
+	return calculateViewport(height, isLargeFiles)
+}
+
 func (m model) writeOverviewStatus(b *strings.Builder) {
-	const prompt = "选择要查看的位置："
-	status := translateAnalyzeStatus(m.status)
+	prompt := i18n.Text("Select a location to explore:", "选择要查看的位置：")
+	status := m.status
 	inlineWidth := displayWidth(prompt) + 2 + displayWidth(spinnerFrames[m.spinner]) + 1 + displayWidth(status)
 	if m.width > 0 && inlineWidth > m.width {
 		fmt.Fprintf(b, "%s%s%s\n", colorGray, prompt, colorReset)
@@ -469,73 +546,6 @@ func (m model) writeOverviewStatus(b *strings.Builder) {
 		fmt.Fprintf(b, "%s%s%s  ", colorGray, prompt, colorReset)
 	}
 	fmt.Fprintf(b, "%s%s%s%s %s\n\n", colorCyan, colorBold, spinnerFrames[m.spinner], colorReset, status)
-}
-
-func translateAnalyzeStatus(status string) string {
-	switch {
-	case status == "Preparing scan...":
-		return "正在准备扫描……"
-	case status == "Checking system folders...":
-		return "正在检查系统目录……"
-	case status == "Ready":
-		return "就绪"
-	case strings.HasPrefix(status, "Scanning "):
-		return "正在扫描 " + strings.TrimPrefix(status, "Scanning ")
-	case status == "Scanning...":
-		return "正在扫描……"
-	case strings.HasPrefix(status, "Scan failed: "):
-		return "扫描失败：" + strings.TrimPrefix(status, "Scan failed: ")
-	case strings.HasPrefix(status, "Loaded cached data for "):
-		path := strings.TrimPrefix(status, "Loaded cached data for ")
-		path = strings.TrimSuffix(path, ", refreshing...")
-		return "已载入缓存，正在刷新 " + path
-	case strings.HasPrefix(status, "Cached view for "):
-		return "缓存视图：" + strings.TrimPrefix(status, "Cached view for ")
-	case status == "Refreshing...":
-		return "正在刷新……"
-	case strings.HasPrefix(status, "Moving to Trash"):
-		return strings.Replace(status, "Moving to Trash", "正在移至废纸篓", 1)
-	case strings.HasPrefix(status, "Moved "):
-		return strings.Replace(strings.Replace(status, "Moved ", "已移至废纸篓 ", 1), " items to Trash", " 个项目", 1)
-	case status == "Cancelled":
-		return "已取消"
-	case strings.HasPrefix(status, "Size unavailable"):
-		return strings.Replace(status, "Size unavailable", "大小不可用", 1)
-	case strings.HasPrefix(status, "Partial size"):
-		return strings.Replace(status, "Partial size", "部分大小", 1)
-	case status == "Nothing to move to Trash":
-		return "没有可移至废纸篓的项目"
-	case status == "Top files are available after the scan finishes":
-		return "扫描完成后可查看大文件"
-	case strings.HasPrefix(status, "Live sort: "):
-		return "实时排序：" + strings.TrimPrefix(status, "Live sort: ")
-	case strings.HasPrefix(status, "Too many items to open, max "):
-		return strings.Replace(strings.Replace(status, "Too many items to open, max ", "待打开项目过多，上限 ", 1), ", selected ", "，已选 ", 1)
-	case strings.HasPrefix(status, "Too many items to reveal, max "):
-		return strings.Replace(strings.Replace(status, "Too many items to reveal, max ", "待显示项目过多，上限 ", 1), ", selected ", "，已选 ", 1)
-	case strings.HasPrefix(status, "Opening "):
-		return "正在打开 " + strings.TrimPrefix(status, "Opening ")
-	case strings.HasPrefix(status, "Showing "):
-		return strings.Replace(strings.TrimPrefix(status, "Showing "), " in Finder...", "（访达）……", 1)
-	case strings.HasPrefix(status, "Previewing "):
-		return "正在预览 " + strings.TrimPrefix(status, "Previewing ")
-	case status == "Selection is available after the scan finishes":
-		return "扫描完成后可进行选择"
-	case strings.HasPrefix(status, "Cannot select "):
-		return strings.Replace(strings.TrimPrefix(status, "Cannot select "), ", size unknown", "，大小未知", 1)
-	case status == "Move to Trash is available after the scan finishes":
-		return "扫描完成后可移至废纸篓"
-	case strings.HasPrefix(status, "Cannot move "):
-		return strings.Replace(strings.TrimPrefix(status, "Cannot move "), ", size unknown", "，大小未知", 1)
-	case strings.HasPrefix(status, "Filter "):
-		filter, count, found := strings.Cut(strings.TrimPrefix(status, "Filter "), ", ")
-		if found {
-			return "筛选“" + filter + "”，" + strings.TrimSuffix(count, " matches") + " 项匹配"
-		}
-	case strings.HasPrefix(status, "File: "):
-		return "文件：" + strings.TrimPrefix(status, "File: ")
-	}
-	return status
 }
 
 // isAppBundleEntry reports whether a scanned entry is a macOS application
@@ -633,6 +643,155 @@ func entryHintLabel(entry dirEntry) string {
 	return ""
 }
 
+type footerHint struct {
+	label    string
+	priority int // 0 stays unless even core controls overflow; 1, 2, ... drop first when narrow
+}
+
+func fitFooterHints(maxWidth int, hints []footerHint) string {
+	join := func(active []footerHint) string {
+		parts := make([]string, len(active))
+		for i, h := range active {
+			parts[i] = h.label
+		}
+		return strings.Join(parts, " | ")
+	}
+	active := append([]footerHint(nil), hints...)
+	if maxWidth <= 0 {
+		return join(active)
+	}
+	for displayWidth(join(active)) > maxWidth {
+		dropIdx := -1
+		for i, h := range active {
+			if h.priority <= 0 {
+				continue
+			}
+			if dropIdx == -1 || h.priority < active[dropIdx].priority {
+				dropIdx = i
+			}
+		}
+		if dropIdx == -1 {
+			break
+		}
+		active = append(active[:dropIdx], active[dropIdx+1:]...)
+	}
+	return join(active)
+}
+
+func (m model) footerLine() string {
+	if m.inOverviewMode() {
+		if len(m.history) > 0 {
+			return fitFooterHints(m.width, []footerHint{
+				{"↑↓←→", 0},
+				{i18n.Text("Enter", "回车"), 5},
+				{i18n.Text("R Refresh", "R 刷新"), 4},
+				{i18n.Text("O Open", "O 打开"), 3},
+				{i18n.Text("P Preview", "P 预览"), 2},
+				{i18n.Text("F File", "F 文件"), 1},
+				{i18n.Text("Esc Back", "Esc 返回"), 0},
+				{i18n.Text("Q/Ctrl+C Quit", "Q/Ctrl+C 退出"), 0},
+			})
+		}
+		return fitFooterHints(m.width, []footerHint{
+			{"↑↓→", 0},
+			{i18n.Text("Enter", "回车"), 5},
+			{i18n.Text("R Refresh", "R 刷新"), 4},
+			{i18n.Text("O Open", "O 打开"), 3},
+			{i18n.Text("P Preview", "P 预览"), 2},
+			{i18n.Text("F File", "F 文件"), 1},
+			{i18n.Text("Esc/Q Quit", "Esc/Q 退出"), 0},
+		})
+	}
+	if m.showLargeFiles {
+		if m.largeFiltering {
+			return fitFooterHints(m.width, []footerHint{
+				{i18n.Text("Type to filter", "输入筛选内容"), 2},
+				{i18n.Text("Enter Apply", "回车应用"), 0},
+				{i18n.Text("Esc Clear", "Esc 清除"), 0},
+				{i18n.Text("Ctrl+C Quit", "Ctrl+C 退出"), 1},
+			})
+		}
+		if m.largeFilter != "" {
+			return fitFooterHints(m.width, []footerHint{
+				{"↑↓←", 0},
+				{i18n.Text("Space Select", "空格选择"), 0},
+				{i18n.Text("/ Edit", "/ 编辑"), 4},
+				{i18n.Text("Esc Clear filter", "Esc 清除筛选"), 0},
+				{i18n.Text("O Open", "O 打开"), 3},
+				{i18n.Text("P Preview", "P 预览"), 2},
+				{i18n.Text("F File", "F 文件"), 1},
+				{i18n.Text("⌫ Del", "⌫ 删除"), 0},
+				{i18n.Text("Q Quit", "Q 退出"), 0},
+			})
+		}
+		delLabel := i18n.Text("⌫ Del", "⌫ 删除")
+		escLabel := i18n.Text("Esc Back", "Esc 返回")
+		if selectCount := len(m.largeMultiSelected); selectCount > 0 {
+			delLabel = fmt.Sprintf(i18n.Text("⌫ Del %d", "⌫ 删除 %d 项"), selectCount)
+			escLabel = i18n.Text("Esc Clear", "Esc 清除")
+		}
+		return fitFooterHints(m.width, []footerHint{
+			{"↑↓←", 0},
+			{i18n.Text("Space Select", "空格选择"), 0},
+			{i18n.Text("/ Filter", "/ 筛选"), 5},
+			{i18n.Text("R Refresh", "R 刷新"), 4},
+			{i18n.Text("O Open", "O 打开"), 3},
+			{i18n.Text("P Preview", "P 预览"), 2},
+			{i18n.Text("F File", "F 文件"), 1},
+			{delLabel, 0},
+			{escLabel, 0},
+			{i18n.Text("Q/Ctrl+C Quit", "Q/Ctrl+C 退出"), 0},
+		})
+	}
+	if m.entryFiltering {
+		return fitFooterHints(m.width, []footerHint{
+			{i18n.Text("Type to filter", "输入筛选内容"), 2},
+			{i18n.Text("Enter Apply", "回车应用"), 0},
+			{i18n.Text("Esc Clear", "Esc 清除"), 0},
+			{i18n.Text("Ctrl+C Quit", "Ctrl+C 退出"), 1},
+		})
+	}
+	if m.entryFilter != "" {
+		return fitFooterHints(m.width, []footerHint{
+			{"↑↓←→", 0},
+			{i18n.Text("Enter", "回车"), 4},
+			{i18n.Text("Space Select", "空格选择"), 0},
+			{i18n.Text("/ Edit", "/ 编辑"), 5},
+			{i18n.Text("Esc Clear filter", "Esc 清除筛选"), 0},
+			{i18n.Text("O Open", "O 打开"), 3},
+			{i18n.Text("P Preview", "P 预览"), 2},
+			{i18n.Text("F File", "F 文件"), 1},
+			{i18n.Text("⌫ Del", "⌫ 删除"), 0},
+			{i18n.Text("Q Quit", "Q 退出"), 0},
+		})
+	}
+	delLabel := i18n.Text("⌫ Del", "⌫ 删除")
+	escLabel := i18n.Text("Esc Back", "Esc 返回")
+	if selectCount := len(m.multiSelected); selectCount > 0 {
+		delLabel = fmt.Sprintf(i18n.Text("⌫ Del %d", "⌫ 删除 %d 项"), selectCount)
+		escLabel = i18n.Text("Esc Clear", "Esc 清除")
+	}
+	hints := []footerHint{
+		{"↑↓←→", 0},
+		{i18n.Text("Space Select", "空格选择"), 0},
+		{i18n.Text("Enter", "回车"), 5},
+		{i18n.Text("/ Filter", "/ 筛选"), 6},
+		{i18n.Text("R Refresh", "R 刷新"), 4},
+		{i18n.Text("O Open", "O 打开"), 3},
+		{i18n.Text("P Preview", "P 预览"), 2},
+		{i18n.Text("F File", "F 文件"), 1},
+		{delLabel, 0},
+	}
+	if largeFileCount := len(m.largeFiles); largeFileCount > 0 {
+		hints = append(hints, footerHint{fmt.Sprintf(i18n.Text("T Top %d", "T 前 %d 项"), largeFileCount), 0})
+	}
+	hints = append(hints,
+		footerHint{escLabel, 0},
+		footerHint{i18n.Text("Q/Ctrl+C Quit", "Q/Ctrl+C 退出"), 0},
+	)
+	return fitFooterHints(m.width, hints)
+}
+
 // calculateViewport returns visible rows for the current terminal height.
 func calculateViewport(termHeight int, isLargeFiles bool) int {
 	if termHeight <= 0 {
@@ -654,4 +813,16 @@ func calculateViewport(termHeight int, isLargeFiles bool) int {
 	}
 
 	return available
+}
+
+// writeScanErr wraps the scan error under its indent. The renderer clips each
+// line at the right edge, which hid the reason that follows a long path.
+func (m model) writeScanErr(b *strings.Builder) {
+	msg := m.scanErr
+	if m.width > 2 {
+		msg = ansi.Wrap(msg, m.width-2, "/")
+	}
+	for line := range strings.SplitSeq(msg, "\n") {
+		fmt.Fprintf(b, "  %s%s%s\n", colorYellow, line, colorReset)
+	}
 }

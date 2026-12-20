@@ -163,6 +163,47 @@ EOF
     rm -rf "$test_cache"
 }
 
+@test "clean_service_worker_cache protects a domain named only in the origin index" {
+    # Chromium's layout: <origin hash>/<cache UUID>/, with the origin kept in
+    # <origin hash>/index.txt (protobuf fields 2 and 3), never in a folder name.
+    local test_cache="$HOME/sw_origin_index"
+    local kept="$test_cache/0123456789abcdef0123456789abcdef01234567"
+    local other="$test_cache/fedcba9876543210fedcba9876543210fedcba98"
+    mkdir -p "$kept/11111111-2222-4333-8444-555555555555" "$other/66666666-7777-4888-9999-aaaaaaaaaaaa"
+    printf x > "$kept/11111111-2222-4333-8444-555555555555/entry"
+    printf x > "$other/66666666-7777-4888-9999-aaaaaaaaaaaa/entry"
+    printf '\x0a\x13offline-asset-cache\x12\x18https://mail.google.com/\x1a\x18https://mail.google.com/' \
+        > "$kept/index.txt"
+    printf '\x0a\x05cache\x12\x14https://example.com/\x1a\x14https://example.com/' > "$other/index.txt"
+    # An index that cannot be read leaves the origin unknown, so it stays too.
+    local unread="$test_cache/9b1f6d0c2e5a4b7f8c3d1e0a9f8b7c6d5e4f3a2b"
+    mkdir -p "$unread/3c1f8e2a-5b4d-4e6f-9a7b-1c2d3e4f5a6b"
+    printf x > "$unread/3c1f8e2a-5b4d-4e6f-9a7b-1c2d3e4f5a6b/entry"
+    printf '\x0a\x05cache\x12\x15https://example.org/' > "$unread/index.txt"
+    chmod 000 "$unread/index.txt"
+
+    run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" CACHE="$test_cache" \
+        /bin/bash --noprofile --norc << 'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/core/common.sh"
+source "$PROJECT_ROOT/lib/clean/caches.sh"
+DRY_RUN=true
+PROTECTED_SW_DOMAINS=(mail.google.com)
+app_support_path_held_by_singleton() { return 1; }
+record_dry_run_cleanup_target() { :; }
+mole_record_user_sink_dry_run_target() { echo "RECORD:${1#"$CACHE"/}"; }
+clean_service_worker_cache "TestBrowser" "$CACHE"
+EOF
+
+    chmod 600 "$unread/index.txt"
+    rm -rf "$test_cache"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"RECORD:fedcba9876543210fedcba9876543210fedcba98/66666666-7777-4888-9999-aaaaaaaaaaaa"* ]] || { echo "$output"; return 1; }
+    [[ "$output" != *"RECORD:0123456789abcdef0123456789abcdef01234567/"* ]] || { echo "$output"; return 1; }
+    [[ "$output" != *"RECORD:9b1f6d0c2e5a4b7f8c3d1e0a9f8b7c6d5e4f3a2b/"* ]] || { echo "$output"; return 1; }
+    [[ "$output" == *"2 protected"* ]] || { echo "$output"; return 1; }
+}
+
 # Regression for #724: MV3 extension SW caches are keyed by origin hash,
 # so the PROTECTED_SW_DOMAINS domain-match never fires for them. The
 # whitelist is the only escape hatch users have, respect it here.
@@ -347,6 +388,54 @@ EOF
     [[ "$output" == *"TOTALS=2:1024:1"* ]] || { echo "$output"; return 1; }
 }
 
+@test "clean_service_worker_cache holds a Chromium store while a SingletonLock one to three folders up is live" {
+    local sw_home="$HOME/sw-singleton"
+    rm -rf "$sw_home"
+    local mode
+    for mode in false true; do
+        run env HOME="$sw_home" PROJECT_ROOT="$PROJECT_ROOT" DRY_RUN="$mode" /bin/bash --noprofile --norc << 'EOF'
+set -euo pipefail
+mkdir -p "$HOME"
+source "$PROJECT_ROOT/lib/core/common.sh"
+source "$PROJECT_ROOT/lib/clean/caches.sh"
+declare -a PROTECTED_SW_DOMAINS=("never.invalid")
+safe_remove() { printf 'REMOVE=%s\n' "$1"; }
+record_dry_run_cleanup_target() { printf 'RECORD=%s\n' "$1"; }
+note_activity() { :; }
+files_cleaned=0
+total_size_cleaned=0
+total_items=0
+support="$HOME/Library/Application Support"
+for root in "Vivaldi" "Google/Chrome" "Vendor/Product/User Data" "Stale/Browser"; do
+    mkdir -p "$support/$root/Default/Service Worker/CacheStorage/origin/cache"
+done
+# One, two and three folders below Application Support, each naming this
+# shell; the last names a pid that cannot exist, a lock a crash left behind.
+ln -sfn "$(hostname)-$$" "$support/Vivaldi/SingletonLock"
+ln -sfn "$(hostname)-$$" "$support/Google/Chrome/SingletonLock"
+ln -sfn "$(hostname)-$$" "$support/Vendor/Product/User Data/SingletonLock"
+ln -sfn "$(hostname)-99999999" "$support/Stale/Browser/SingletonLock"
+for root in "Vivaldi" "Google/Chrome" "Vendor/Product/User Data" "Stale/Browser"; do
+    clean_service_worker_cache Test "$support/$root/Default/Service Worker/CacheStorage"
+done
+# A browser that starts after the walk began: the guard runs after sizing,
+# just before the removal, and the lock check after it must hold the store.
+mkdir -p "$support/Late/Browser/Default/Service Worker/CacheStorage/origin/cache"
+rm -f "$support/Late/Browser/SingletonLock"
+start_late_browser() { ln -sfn "$(hostname)-$$" "$support/Late/Browser/SingletonLock"; }
+clean_service_worker_cache Test "$support/Late/Browser/Default/Service Worker/CacheStorage" start_late_browser
+EOF
+        [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+        local support="$sw_home/Library/Application Support"
+        [[ "$output" != *"=$support/Vivaldi/"* ]] || { echo "$output"; return 1; }
+        [[ "$output" != *"=$support/Google/Chrome/"* ]] || { echo "$output"; return 1; }
+        [[ "$output" != *"=$support/Vendor/Product/User Data/"* ]] || { echo "$output"; return 1; }
+        [[ "$output" != *"=$support/Late/Browser/"* ]] || { echo "$output"; return 1; }
+        [[ "$output" == *"=$support/Stale/Browser/Default/Service Worker/CacheStorage/origin/cache"* ]] || { echo "$output"; return 1; }
+    done
+    rm -rf "$sw_home"
+}
+
 @test "clean_service_worker_cache checks its guard after sizing before dry-run registration" {
     local test_cache="$HOME/test_sw_cache_guard"
     mkdir -p "$test_cache/abc123_https_example.com_0"
@@ -474,8 +563,10 @@ EOF
 }
 
 @test "clean_project_caches skips an unwalkable CloudStorage root before scanning it" {
+    mkdir -p "$HOME/.config/mole"
     mkdir -p "$HOME/Library/CloudStorage/Drive/project/.next/cache"
     mkdir -p "$HOME/Projects/app/.next/cache"
+    printf '%s\n' "$HOME/Library/CloudStorage" "$HOME/Projects" > "$HOME/.config/mole/purge_paths"
     touch "$HOME/Library/CloudStorage/Drive/project/package.json" \
         "$HOME/Library/CloudStorage/Drive/project/.next/cache/cloud.cache" \
         "$HOME/Projects/app/package.json" "$HOME/Projects/app/.next/cache/local.cache"
@@ -513,7 +604,7 @@ EOF
     # Coverage loss is still reported once as a skipped root.
     [[ "$output" == *"skipped 1 slow/incomplete root scan"* ]] || { printf '%s\n' "$output"; return 1; }
 
-    rm -rf "$HOME/Library/CloudStorage" "$HOME/Projects" "$HOME/find-calls" "$HOME/find-stub.sh"
+    rm -rf "$HOME/.config/mole" "$HOME/Library/CloudStorage" "$HOME/Projects" "$HOME/find-calls" "$HOME/find-stub.sh"
 }
 
 @test "clean_project_caches groups pycache directories by project root" {
@@ -1385,6 +1476,69 @@ EOF
     [ "$status" -eq 0 ] || { echo "status $status: $output"; return 1; }
 }
 
+@test "a slow Next.js listing leaves the Git budget for other project caches" {
+    run env HOME="$BATS_TEST_TMPDIR/next-budget" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc <<'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/core/common.sh"
+source "$PROJECT_ROOT/lib/clean/caches.sh"
+fixture_repo="$HOME/repo"
+fixture_next="$fixture_repo/a/.next"
+fixture_python="$fixture_repo/z/__pycache__"
+mkdir -p "$fixture_next/cache" "$fixture_python"
+touch "$fixture_next/cache/bundle" "$fixture_python/main.pyc"
+git init -q "$fixture_repo"
+printf '%s\t%s\n' "$fixture_repo" "$fixture_next" "$fixture_repo" "$fixture_python" > "$HOME/matches"
+_MOLE_FIND_KNOWS_DATALESS=yes
+run_with_timeout() {
+    shift
+    local arg
+    for arg in "$@"; do
+        if [[ "$arg" == "$fixture_next/cache" ]]; then
+            # Advance the clock instead of making the test wait out the budget.
+            SECONDS=$((SECONDS + MOLE_TIMEOUT_HINT_SCAN_SEC + 2))
+            return 124
+        fi
+    done
+    "$@"
+}
+project_cache_build_git_index "$HOME/matches" "$HOME/index" "$((SECONDS + MOLE_TIMEOUT_HINT_SCAN_SEC))"
+grep -Fxq "C$fixture_python" "$HOME/index" || { cat "$HOME/index"; exit 1; }
+EOF
+    [ "$status" -eq 0 ] || { printf '%s\n' "$output"; return 1; }
+}
+
+@test "Next.js listings share one budget, so a spent budget skips the next cache" {
+    run env HOME="$BATS_TEST_TMPDIR/next-shared-budget" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc <<'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/lib/core/common.sh"
+source "$PROJECT_ROOT/lib/clean/caches.sh"
+fixture_repo="$HOME/repo"
+first_next="$fixture_repo/a/.next"
+second_next="$fixture_repo/b/.next"
+mkdir -p "$first_next/cache" "$second_next/cache"
+touch "$first_next/cache/bundle" "$second_next/cache/bundle"
+git init -q "$fixture_repo"
+printf '%s\t%s\n' "$fixture_repo" "$first_next" "$fixture_repo" "$second_next" > "$HOME/matches"
+_MOLE_FIND_KNOWS_DATALESS=yes
+run_with_timeout() {
+    shift
+    local arg
+    for arg in "$@"; do
+        if [[ "$arg" == "$first_next/cache" ]]; then
+            SECONDS=$((SECONDS + MOLE_TIMEOUT_HINT_SCAN_SEC + 2))
+            return 124
+        fi
+        [[ "$arg" != "$second_next/cache" ]] || printf '%s\n' "$arg" >> "$HOME/second-listed"
+    done
+    "$@"
+}
+project_cache_build_git_index "$HOME/matches" "$HOME/index" "$((SECONDS + MOLE_TIMEOUT_HINT_SCAN_SEC))"
+[[ ! -e "$HOME/second-listed" ]] || exit 11
+! grep -Fq "$second_next" "$HOME/index" || exit 12
+EOF
+    [ "$status" -eq 0 ] || { printf '%s\n' "$output"; return 1; }
+}
+
 @test "clean_project_caches skips a refused .next/cache child and still cleans its siblings" {
     local mode
     for mode in real dry; do
@@ -1515,51 +1669,68 @@ EOF
     [ "$status" -eq 0 ] || { echo "status $status: $output"; return 1; }
 }
 
-@test "clean_project_caches scans configured roots instead of HOME" {
-    mkdir -p "$HOME/.config/mole"
-    mkdir -p "$HOME/CustomProjects/app/.next/cache"
-    touch "$HOME/CustomProjects/app/package.json"
-
-    local fake_bin
-    fake_bin="$(mktemp -d "$HOME/find-bin.XXXXXX")"
-    local find_log="$HOME/find.log"
-
-    cat > "$fake_bin/find" <<EOF
-#!/bin/bash
-printf '%s\n' "\$*" >> "$find_log"
-root=""
-prev=""
-for arg in "\$@"; do
-    if [[ "\$prev" == "-P" ]]; then
-        root="\$arg"
-        break
+@test "clean_project_caches keeps a whitelisted cache found under a differently cased root" {
+    # The default project roots include ~/dev. On a case-insensitive volume an
+    # on-disk ~/Dev answers to it, so the scan reports ~/dev/app/build, while
+    # the user writes the whitelist entry with the spelling Finder shows.
+    local fixture_home
+    fixture_home="$(cd "$BATS_TEST_TMPDIR" && pwd -P)/cased-root"
+    mkdir -p "$fixture_home/Dev/app/.dart_tool" "$fixture_home/Dev/app/build/outputs" \
+        "$fixture_home/.config/mole"
+    if [[ ! -d "$fixture_home/dev" ]]; then
+        skip "volume is case-sensitive"
     fi
-    prev="\$arg"
-done
-if [[ "\$root" == "$HOME/CustomProjects" ]]; then
-    printf '%s\n' "$HOME/CustomProjects/app/.next"
-fi
-EOF
-    chmod +x "$fake_bin/find"
+    touch "$fixture_home/Dev/app/pubspec.yaml" "$fixture_home/Dev/app/.dart_tool/package_config.json"
+    echo "keep me" > "$fixture_home/Dev/app/build/outputs/app.apk"
+    printf '%s\n' "$fixture_home/Dev/app/build" > "$fixture_home/.config/mole/whitelist"
 
-    run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" PATH="$fake_bin:$PATH" /bin/bash --noprofile --norc <<'EOF'
+    run env HOME="$fixture_home" PROJECT_ROOT="$PROJECT_ROOT" MOLE_TEST_NO_AUTH=1 /bin/bash --noprofile --norc <<'EOF'
 set -euo pipefail
-printf '%s\n' "$HOME/CustomProjects" > "$HOME/.config/mole/purge_paths"
+source "$PROJECT_ROOT/bin/clean.sh"
+DRY_RUN=false
+MOLE_DRY_RUN=0
+MOLE_CURRENT_COMMAND=clean
+clean_project_caches
+# The scan reached the project: its .dart_tool went.
+[[ ! -e "$HOME/Dev/app/.dart_tool" ]] || { echo "SCAN_MISSED"; exit 1; }
+[[ -f "$HOME/Dev/app/build/outputs/app.apk" ]] || { echo "LOST_WHITELISTED_BUILD"; exit 1; }
+EOF
+    [ "$status" -eq 0 ] || { echo "status $status: $output"; return 1; }
+}
+
+@test "clean_project_caches scans configured roots instead of HOME" {
+    local fixture_home
+    fixture_home="$(cd "$BATS_TEST_TMPDIR" && pwd -P)/configured-roots"
+    # Automatic root discovery skips Library, so this project needs the config.
+    local root="$fixture_home/Library/CustomProjects"
+    local cache_file="$root/app/.next/cache/test.cache"
+    local find_log="$fixture_home/find.log"
+    mkdir -p "$fixture_home/.config/mole" "$root/app/.next/cache"
+    touch "$root/app/package.json" "$cache_file"
+    printf '%s\n' "$root" > "$fixture_home/.config/mole/purge_paths"
+
+    cat > "$fixture_home/log-find" <<'SCRIPT'
+#!/bin/bash
+printf '%s\n' "$*" >> "$HOME/find.log"
+exec /usr/bin/find "$@"
+SCRIPT
+    chmod +x "$fixture_home/log-find"
+
+    run env HOME="$fixture_home" PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc <<'EOF'
+set -euo pipefail
 source "$PROJECT_ROOT/lib/core/common.sh"
 source "$PROJECT_ROOT/lib/clean/caches.sh"
-FIND_BSD=find  # route the scan through the stub
-run_with_timeout() { shift; "$@"; }
-safe_clean() { echo "$2|$1"; }
+DRY_RUN=true
+FIND_BSD="$HOME/log-find"
+safe_clean() { printf '%s|%s\n' "$2" "$1"; }
 safe_clean_guarded() { shift; safe_clean "$@"; }
 clean_project_caches
 EOF
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"Next.js build cache"* ]] || return 1
-    grep -q -- "-P $HOME/CustomProjects " "$find_log"
-    run grep -q -- "-P $HOME " "$find_log"
+    [ "$status" -eq 0 ] || { printf '%s\n' "$output"; return 1; }
+    [[ "$output" == *"Next.js build cache|$cache_file"* ]] || { printf '%s\n' "$output"; return 1; }
+    grep -Fq -- "-P $root " "$find_log"
+    run grep -Fq -- "-P $fixture_home " "$find_log"
     [ "$status" -eq 1 ]
-
-    rm -rf "$HOME/CustomProjects" "$HOME/.config/mole" "$fake_bin" "$find_log"
 }
 
 @test "clean_project_caches auto-detects top-level project containers" {
@@ -1838,9 +2009,13 @@ discover_project_cache_roots() { printf '%s\n' "$HOME/root"; }
 get_optimal_parallel_jobs() { printf '1\n'; }
 scan_project_cache_root() {
 	: > "$2"
+	local sleep_pid=""
+	trap 'if [[ -n "$sleep_pid" ]]; then kill "$sleep_pid" 2> /dev/null || true; wait "$sleep_pid" 2> /dev/null || true; fi; exit 143' TERM
+	sleep 10 &
+	sleep_pid=$!
+	printf '%s\n' "$sleep_pid" > "$HOME/worker-sleep.pid"
 	touch "$HOME/worker-started"
-	trap 'exit 143' TERM
-	sleep 1
+	wait "$sleep_pid" || true
 	touch "$HOME/worker-survived"
 }
 process_project_cache_matches() { :; }
@@ -1860,9 +2035,13 @@ done
 kill -TERM "$parent_pid"
 parent_rc=0
 wait "$parent_pid" || parent_rc=$?
-sleep 0.1
-printf 'PARENT_RC=%s WORKER_SURVIVED=%s\n' \
-	"$parent_rc" "$([[ -e "$HOME/worker-survived" ]] && printf yes || printf no)"
+worker_sleep_pid=$(cat "$HOME/worker-sleep.pid")
+worker_survived=no
+if [[ -e "$HOME/worker-survived" ]] || kill -0 "$worker_sleep_pid" 2> /dev/null; then
+	kill "$worker_sleep_pid" 2> /dev/null || true
+	worker_survived=yes
+fi
+printf 'PARENT_RC=%s WORKER_SURVIVED=%s\n' "$parent_rc" "$worker_survived"
 EOF
 
 	[ "$status" -eq 0 ] || return 1
@@ -2017,6 +2196,16 @@ if mole_find_knows_dataless; then exit 1; fi
 [[ "$_MOLE_FIND_KNOWS_DATALESS" == no ]] || exit 1
 
 unset _MOLE_FIND_KNOWS_DATALESS
+echo 124 > "$HOME/answer"
+rc=0
+mole_find_knows_dataless || rc=$?
+[[ $rc -eq 124 ]] || { echo "TIMEOUT rc=$rc"; exit 1; }
+echo 0 > "$HOME/answer"
+rc=0
+mole_find_knows_dataless || rc=$?
+[[ $rc -eq 124 ]] || { echo "TIMEOUT_NOT_MEMOIZED rc=$rc"; exit 1; }
+
+unset _MOLE_FIND_KNOWS_DATALESS
 echo 130 > "$HOME/answer"
 rc=0
 mole_find_knows_dataless || rc=$?
@@ -2071,6 +2260,108 @@ EOF
 
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == *DATALESS_PRUNED* ]]
+}
+
+@test "project-cache preview skips online-only Next.js caches and their online-only children" {
+    run env HOME="$BATS_TEST_TMPDIR/next-preview" PROJECT_ROOT="$PROJECT_ROOT" SUDO_USER= \
+        MOLE_DRY_RUN=1 MOLE_TEST_NO_AUTH=1 /bin/bash --noprofile --norc <<'EOF'
+set -euo pipefail
+mkdir -p "$HOME"
+HOME=$(cd "$HOME" && pwd -P)
+source "$PROJECT_ROOT/bin/clean.sh"
+[[ "$MOLE_USER_HOME" == "$HOME" && "$DRY_RUN" == true ]] || exit 1
+
+fixture_root="$HOME/Library/CloudStorage"
+offline_cache="$fixture_root/FixtureDrive/offline-app/.next/cache"
+local_cache="$fixture_root/FixtureDrive/local-app/.next/cache"
+mixed_cache="$fixture_root/FixtureDrive/mixed-app/.next/cache"
+canary="$offline_cache/unlisted.cache"
+for cache in "$offline_cache" "$local_cache" "$mixed_cache"; do
+    mkdir -p "$cache"
+    touch "${cache%/.next/cache}/package.json"
+done
+mkdir -p "$mixed_cache/local-dir" "$mixed_cache/offline-dir"
+fixture_files=(
+    "$canary" "$local_cache/local-file" "$mixed_cache/local-file"
+    "$mixed_cache/local-dir/entry" "$mixed_cache/offline-file" "$mixed_cache/offline-dir/entry"
+)
+for path in "${fixture_files[@]}"; do
+    printf 'cache fixture\n' > "$path"
+done
+/usr/bin/chflags nodump "$offline_cache" "$mixed_cache/offline-file" "$mixed_cache/offline-dir"
+
+# Stand in for File Provider flags while keeping BSD find's real pruning rules.
+cat > "$HOME/fixture-find" <<'SCRIPT'
+#!/bin/bash
+args=()
+for arg in "$@"; do
+    if [[ "$arg" == +dataless ]]; then
+        case "${FIXTURE_FIND_DATALESS:-yes}" in
+            no) exit 1 ;;
+            timeout)
+                printf 'probe\n' >> "$HOME/timed-out-probe"
+                exit 124
+                ;;
+        esac
+        arg=+nodump
+    fi
+    args+=("$arg")
+done
+exec /usr/bin/find "${args[@]}"
+SCRIPT
+chmod +x "$HOME/fixture-find"
+FIND_BSD="$HOME/fixture-find"
+unset _MOLE_FIND_KNOWS_DATALESS
+export FIXTURE_FIND_DATALESS=yes
+discover_project_cache_roots() { printf '%s\n' "$fixture_root"; }
+
+# An older find must still show local cache entries. Isolate its cached probe.
+(
+    export FIXTURE_FIND_DATALESS=no
+    prepare_clean_preview_file
+    clean_project_caches
+    render_clean_preview_from_ledger
+    grep -Fq -- "$local_cache/local-file  #" "$CLEAN_PREVIEW_FINAL_FILE" || {
+        cat "$CLEAN_PREVIEW_FINAL_FILE"
+        exit 1
+    }
+)
+
+# The background walk can know the flag even if a separate foreground probe
+# times out. Keep the caches rather than treating a timeout as an old find.
+(
+    prepare_clean_preview_file
+    start_project_cache_prefetch
+    export FIXTURE_FIND_DATALESS=timeout
+    clean_project_caches
+    render_clean_preview_from_ledger
+    [[ -s "$HOME/timed-out-probe" ]] || { echo "Foreground probe was not reached"; exit 1; }
+    if grep -F -- '/.next/cache/' "$CLEAN_PREVIEW_FINAL_FILE"; then
+        echo "Next.js cache was listed after a flag probe timeout"
+        exit 1
+    fi
+)
+
+prepare_clean_preview_file
+# A Bash glob bypasses find. Trace expanded paths so a child that reaches
+# inventory and is later filtered from the preview still fails the test.
+trace="$HOME/project-cache.trace"
+(set -x; clean_project_caches) 2> "$trace"
+render_clean_preview_from_ledger
+preview_rc=0
+diff -u <(printf '%s\n' "$local_cache/local-file" "$mixed_cache/local-dir" "$mixed_cache/local-file") \
+    <(sed -n 's|^\(/.*\)  # .*|\1|p' "$CLEAN_PREVIEW_FINAL_FILE" | sort) || preview_rc=1
+if grep -Fm1 -- "$canary" "$trace"; then
+    printf '%s\n' 'An online-only cache child reached project-cache processing.' >&2
+    preview_rc=1
+fi
+for path in "${fixture_files[@]}"; do
+    [[ -f "$path" ]] || exit 1
+done
+exit "$preview_rc"
+EOF
+
+    [ "$status" -eq 0 ] || { printf '%s\n' "$output"; return 1; }
 }
 
 @test "CloudStorage probe prunes an online-only provider instead of failing the root (#2044)" {
@@ -2222,7 +2513,7 @@ EOF
 
 @test "scan_project_cache_root prunes build outputs and package stores" {
     local name
-    for name in target .build .build-worktree .gradle Index.noindex _cacache; do
+    for name in target dist .build .build-worktree .gradle Index.noindex _cacache; do
         mkdir -p "$HOME/Projects/app/$name/sub/__pycache__"
         touch "$HOME/Projects/app/$name/sub/__pycache__/mod.pyc"
     done
@@ -2243,7 +2534,7 @@ cat "$output_file"
 EOF
     [ "$status" -eq 0 ]
     [[ "$output" == *"app/__pycache__"* ]] || return 1
-    for name in target .build .build-worktree .gradle Index.noindex _cacache; do
+    for name in target dist .build .build-worktree .gradle Index.noindex _cacache; do
         [[ "$output" != *"/$name/"* ]] || return 1
     done
 
@@ -2296,4 +2587,72 @@ EOF
     [[ "$output" == *"$root/app/.next"* ]] || { echo "$output"; return 1; }
     [[ "$output" == *"HINT_RC=0"* ]] || { echo "$output"; return 1; }
     [[ "$output" == *"$root/other"* ]] || { echo "$output"; return 1; }
+}
+
+@test "project cache discovery respects configured scope over default and automatic roots" {
+    mkdir -p "$HOME/.config/mole" "$HOME/Code/demo" "$HOME/Documents/demo" "$HOME/Library/CloudStorage/demo" "$HOME/selected root"
+    touch "$HOME/Code/demo/pyproject.toml" "$HOME/Documents/demo/pyproject.toml"
+    printf '%s\n' "$HOME/selected root" "$HOME/offline" > "$HOME/.config/mole/purge_paths"
+    run env PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc <<'BASH'
+source "$PROJECT_ROOT/lib/core/common.sh"
+source "$PROJECT_ROOT/lib/clean/caches.sh"
+discover_project_cache_roots
+BASH
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HOME/selected root" ]
+}
+
+@test "a timed-out project cache root keeps completed sibling units and reports partial coverage" {
+    mkdir -p "$HOME/Projects/good/__pycache__" "$HOME/Projects/slow/__pycache__" "$HOME/Projects/node_modules/pkg/__pycache__"
+    touch "$HOME/Projects/good/pyproject.toml" "$HOME/Projects/good/__pycache__/good.pyc"
+    touch "$HOME/Projects/slow/__pycache__/slow.pyc" "$HOME/Projects/node_modules/pkg/__pycache__/ignored.pyc"
+    run env PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc <<'BASH'
+source "$PROJECT_ROOT/lib/core/common.sh"
+source "$PROJECT_ROOT/lib/clean/caches.sh"
+discover_project_cache_roots() { printf '%s\n' "$HOME/Projects"; }
+run_with_timeout() {
+    shift
+    case "$*" in
+        *" -maxdepth 9 -mount "*) printf '%s\n' "$HOME/Projects/slow/__pycache__"; return 124 ;;
+        *"/slow -maxdepth 8 -mount "*) printf '%s\n' "$HOME/Projects/slow/__pycache__"; return 124 ;;
+    esac
+    "$@"
+}
+process_project_cache_matches() { cat "$1"; }
+clean_project_caches
+BASH
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$HOME/Projects/good/__pycache__"* ]] || return 1
+    [[ "$output" != *"$HOME/Projects/slow/__pycache__"* ]] || return 1
+    [[ "$output" != *"node_modules"* ]] || return 1
+    [[ "$output" == *"Project caches · partial coverage in 1 root scan"* ]]
+}
+
+@test "a timed-out project cache root keeps timeout status when no child unit completes" {
+    mkdir -p "$HOME/Projects/foreign/__pycache__"
+    run env PROJECT_ROOT="$PROJECT_ROOT" /bin/bash --noprofile --norc <<'BASH'
+source "$PROJECT_ROOT/lib/core/common.sh"
+source "$PROJECT_ROOT/lib/clean/caches.sh"
+run_with_timeout() {
+    shift
+    case "$*" in
+        *" -maxdepth 9 -mount "*) return 124 ;;
+    esac
+    "$@"
+}
+STAT_BSD=fake_stat
+fake_stat() {
+    if [[ "$3" == "$HOME/Projects" ]]; then
+        printf '100\n'
+    else
+        printf '200\n'
+    fi
+}
+out_file="$HOME/matches"
+rc=0
+scan_project_cache_root_with_fallback "$HOME/Projects" "$out_file" || rc=$?
+printf 'rc=%s\n' "$rc"
+BASH
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rc=124"* ]] || { echo "$output"; return 1; }
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -55,6 +57,36 @@ func TestShouldSkipDiskPartition(t *testing.T) {
 				Fstype:     "apfs",
 			},
 			want: true,
+		},
+		{
+			name: "skip hidden simulator runtime image",
+			part: disk.PartitionStat{
+				Device:     "/dev/disk9s1",
+				Mountpoint: "/Library/Developer/CoreSimulator/Volumes/iOS_23F77",
+				Fstype:     "apfs",
+				Opts:       []string{"ro", "nosuid", "nobrowse", "journaled", "noatime", "nodev"},
+			},
+			want: true,
+		},
+		{
+			name: "keep browsable external disk",
+			part: disk.PartitionStat{
+				Device:     "/dev/disk4s1",
+				Mountpoint: "/Volumes/Backup",
+				Fstype:     "apfs",
+				Opts:       []string{"rw", "journaled"},
+			},
+			want: false,
+		},
+		{
+			name: "keep writable nobrowse disk such as a Time Machine backup",
+			part: disk.PartitionStat{
+				Device:     "/dev/disk5s2",
+				Mountpoint: "/Volumes/Backups of Mac",
+				Fstype:     "apfs",
+				Opts:       []string{"rw", "nodev", "nosuid", "journaled", "nobrowse"},
+			},
+			want: false,
 		},
 	}
 
@@ -277,6 +309,7 @@ func TestCollectDisksFastSkipsSlowCorrections(t *testing.T) {
 			Path:        path,
 			Fstype:      "apfs",
 			Total:       rawTotal,
+			Free:        rawTotal - rawUsed,
 			Used:        rawUsed,
 			UsedPercent: 50,
 		}, nil
@@ -833,4 +866,53 @@ func TestCollectDisksReadsMetadataFromVolumePlist(t *testing.T) {
 			t.Errorf("%s metadata = external %v smart %q, want %+v", d.Device, d.External, d.SmartStatus, w)
 		}
 	}
+}
+
+func TestScanTrashSizeReportsIncompleteRead(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	trash := filepath.Join(home, ".Trash")
+	hidden := filepath.Join(trash, "hidden")
+
+	check := func(wantSize uint64, wantApprox bool) {
+		t.Helper()
+		size, approx := scanTrashSize()
+		if size != wantSize || approx != wantApprox {
+			t.Fatalf("trash size = (%d, %t), want (%d, %t)", size, approx, wantSize, wantApprox)
+		}
+	}
+	check(0, false)
+	if err := os.MkdirAll(hidden, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(trash, "visible"), []byte("12345678"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hidden, "file"), []byte("1234567"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hidden, filepath.Join(trash, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	check(15, false)
+
+	t.Cleanup(func() {
+		if err := os.Chmod(trash, 0o700); err != nil {
+			t.Error(err)
+		}
+		if err := os.Chmod(hidden, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(hidden); !errors.Is(err, os.ErrPermission) {
+		t.Skip("file system or user permits reading a mode-000 directory")
+	}
+	check(8, true)
+	if err := os.Chmod(trash, 0); err != nil {
+		t.Fatal(err)
+	}
+	check(0, true)
 }

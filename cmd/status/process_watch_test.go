@@ -283,6 +283,40 @@ func TestSummarizeZombiesCountsAndRanksKnownParents(t *testing.T) {
 	}
 }
 
+func TestSummarizeZombiesHealthySample(t *testing.T) {
+	processes := []ProcessInfo{{PID: 1, State: "S", Name: "parent"}}
+	count, parents, complete := summarizeZombies(processes, zombieParentLimit, true)
+	if count != 0 || parents == nil || len(parents) != 0 || !complete {
+		t.Fatalf("healthy sample = %d, %#v, %t; want zero, an empty parent list, and complete attribution",
+			count, parents, complete)
+	}
+}
+
+func BenchmarkSummarizeZombies(b *testing.B) {
+	for _, tc := range []struct {
+		name   string
+		zombie bool
+	}{
+		{name: "healthy"},
+		{name: "one_attributed_zombie", zombie: true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			processes := make([]ProcessInfo, 1000)
+			for i := range processes {
+				processes[i] = ProcessInfo{PID: i + 1, State: "S", Name: "worker"}
+			}
+			if tc.zombie {
+				processes[len(processes)-1].State = "Z"
+				processes[len(processes)-1].PPID = 1
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				summarizeZombies(processes, zombieParentLimit, true)
+			}
+		})
+	}
+}
+
 func TestTopProcessesSortsByCPU(t *testing.T) {
 	procs := []ProcessInfo{
 		{PID: 3, Name: "low", CPU: 20, Memory: 3},
@@ -410,13 +444,13 @@ func TestRenderProcessAlertBar(t *testing.T) {
 	}
 
 	bar := renderProcessAlertBar(alerts, &stale, nil, 120)
-	if !strings.Contains(bar, "告警") {
+	if !strings.Contains(bar, "ALERT") {
 		t.Fatalf("missing alert prefix: %q", bar)
 	}
 	if !strings.Contains(bar, "node (10)") {
 		t.Fatalf("missing lead process label: %q", bar)
 	}
-	if !strings.Contains(bar, "另有 1 项") {
+	if !strings.Contains(bar, "+1 more") {
 		t.Fatalf("missing additional alert count: %q", bar)
 	}
 	if strings.Contains(bar, "terminate") || strings.Contains(bar, "ignore") {
@@ -431,26 +465,26 @@ func TestRenderProcessAlertBarMarksStaleSamplesBeforeTruncation(t *testing.T) {
 		PID: 10, Name: "node", CPU: 150, Threshold: 100, Window: "5m0s", Status: "active",
 	}}
 
-	narrowBar := stripANSI(renderProcessAlertBar(alerts, &stale, &collectedAt, 8))
-	if !strings.HasPrefix(strings.TrimSpace(narrowBar), "旧告警") {
+	narrowBar := stripANSI(renderProcessAlertBar(alerts, &stale, &collectedAt, 10))
+	if !strings.HasPrefix(strings.TrimSpace(narrowBar), "OLD") {
 		t.Fatalf("historical alert marker should survive narrow rendering, got %q", narrowBar)
 	}
 	if strings.Contains(narrowBar, "2026") {
 		t.Fatalf("narrow rendering should not show a partial timestamp, got %q", narrowBar)
 	}
 	wideBar := stripANSI(renderProcessAlertBar(alerts, &stale, &collectedAt, 120))
-	if !strings.HasPrefix(strings.TrimSpace(wideBar), "历史告警 · 数据过期 2026-08-30T09:07:00+08:00") {
+	if !strings.HasPrefix(strings.TrimSpace(wideBar), "LAST ALERT · STALE 2026-08-30T09:07:00+08:00") {
 		t.Fatalf("stale process alert should include unambiguous age and historical semantics, got %q", wideBar)
 	}
-	if strings.Contains(wideBar, "· 告警 ") {
+	if strings.Contains(wideBar, "· ALERT ") {
 		t.Fatalf("stale process alert should not present itself as current, got %q", wideBar)
 	}
 	unboundedBar := stripANSI(renderProcessAlertBar(alerts, &stale, &collectedAt, 0))
-	if !strings.HasPrefix(strings.TrimSpace(unboundedBar), "历史告警 · 数据过期 2026-08-30T09:07:00+08:00") {
+	if !strings.HasPrefix(strings.TrimSpace(unboundedBar), "LAST ALERT · STALE 2026-08-30T09:07:00+08:00") {
 		t.Fatalf("unbounded rendering should preserve the full historical marker, got %q", unboundedBar)
 	}
 	boundaryBar := stripANSI(renderProcessAlertBar(alerts, &stale, &collectedAt, 28))
-	if !strings.HasPrefix(strings.TrimSpace(boundaryBar), "历史告警 · 数据过期") || strings.Contains(boundaryBar, "2026") {
+	if !strings.HasPrefix(strings.TrimSpace(boundaryBar), "LAST ALERT · STALE") || strings.Contains(boundaryBar, "2026") {
 		t.Fatalf("partial RFC3339 timestamp should collapse atomically, got %q", boundaryBar)
 	}
 }
@@ -461,7 +495,7 @@ func TestRenderProcessAlertBarMarksUnknownFreshnessAsLastKnown(t *testing.T) {
 	}}
 
 	bar := stripANSI(renderProcessAlertBar(alerts, nil, nil, 80))
-	if !strings.HasPrefix(strings.TrimSpace(bar), "历史告警 · 未知") {
+	if !strings.HasPrefix(strings.TrimSpace(bar), "LAST ALERT · UNKNOWN") {
 		t.Fatalf("unknown-freshness process alert should be last-known, got %q", bar)
 	}
 }

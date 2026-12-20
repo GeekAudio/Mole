@@ -27,18 +27,27 @@ jobs:
 
       # 工作流由 fork 单独维护。GITHUB_TOKEN 可以推送源码，但不能写工作流。
       # README 沿用中文说明。仅自动解决版本标语的冲突，其他源码冲突留给维护者。
-      - name: 合并上游主分支
+      - name: 合并上游 macOS 稳定版
         id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add upstream https://github.com/tw93/Mole.git 2> /dev/null ||
             git remote set-url upstream https://github.com/tw93/Mole.git
-          git fetch upstream main --no-tags
+          upstream_tag=$(gh api repos/tw93/Mole/releases/latest --jq .tag_name)
+          [[ "$upstream_tag" =~ ^V[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::无法确定上游 macOS 稳定版标签。"
+            exit 1
+          }
+          git fetch upstream --no-tags "refs/tags/$upstream_tag"
+          upstream_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          echo "上游稳定版 $upstream_tag（$upstream_commit）。" >> "$GITHUB_STEP_SUMMARY"
           before=$(git rev-parse HEAD)
 
-          if ! git merge --no-edit --no-ff --no-commit upstream/main; then
+          if ! git merge --no-edit --no-ff --no-commit "$upstream_commit"; then
             # 非冲突错误不能当作一次成功的同步。
             git rev-parse -q --verify MERGE_HEAD > /dev/null || exit 1
           fi

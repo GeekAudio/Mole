@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,12 +106,12 @@ func collectDisksWithCorrections(useCorrections bool) ([]DiskStatus, error) {
 		if total < 1<<30 {
 			continue
 		}
-		used := usage.Used
-		usedPercent := usage.UsedPercent
+		rawUsed, usedPercent := rawDiskUsage(runtime.GOOS, usage)
+		used := rawUsed
 		purgeable := uint64(0)
 		if useCorrections && runtime.GOOS == "darwin" && strings.ToLower(part.Fstype) == "apfs" {
 			used, usedPercent, purgeable = correctAPFSDiskUsageWithProbe(
-				part.Mountpoint, total, usage.Used, usage.Free, plistProbe)
+				part.Mountpoint, total, rawUsed, usage.Free, plistProbe)
 		}
 
 		disks = append(disks, DiskStatus{
@@ -159,6 +160,14 @@ func shouldSkipDiskPartition(part disk.PartitionStat) bool {
 		return true
 	}
 	if strings.HasPrefix(part.Mountpoint, "/private/") {
+		return true
+	}
+	// Read-only hidden mounts are sealed images, not disks the user manages:
+	// Xcode mounts each iOS simulator runtime that way under
+	// /Library/Developer/CoreSimulator/Volumes, which otherwise showed as an
+	// almost full EXTR disk. Both flags are required because Time Machine
+	// mounts its writable backup disks nobrowse, and those must stay visible.
+	if slices.Contains(part.Opts, "nobrowse") && slices.Contains(part.Opts, "ro") {
 		return true
 	}
 
@@ -386,6 +395,25 @@ func (p *diskPlistProbe) containerFreeBytes() (uint64, error) {
 		return 0, err
 	}
 	return extractPlistUint(out, "APFSContainerFree")
+}
+
+// rawDiskUsage returns the statfs-based used bytes and percent before any APFS
+// correction. On darwin, gopsutil v4.26.11+ fills UsageStat.Used from
+// ATTR_VOL_SPACEUSED, the space this one APFS volume uses: about 14 GB for the
+// sealed system volume at "/" while the container holds hundreds of GB. Use
+// Total-Free instead, which is (Blocks-Bavail)*Bsize; APFS reports Bfree equal
+// to Bavail, so this equals the (Blocks-Bfree)*Bsize figure gopsutil returned
+// before. Other platforms keep gopsutil's values, where Used still excludes
+// the filesystem reserve.
+func rawDiskUsage(goos string, usage *disk.UsageStat) (used uint64, usedPercent float64) {
+	if goos != "darwin" {
+		return usage.Used, usage.UsedPercent
+	}
+	if usage.Total == 0 || usage.Free >= usage.Total {
+		return 0, 0
+	}
+	used = usage.Total - usage.Free
+	return used, float64(used) / float64(usage.Total) * 100.0
 }
 
 // correctDiskTotalBytesWithProbe uses diskutil's plist output when macOS
@@ -626,7 +654,8 @@ func counterDelta(current, previous uint64) uint64 {
 }
 
 // collectTrashSize returns the total size in bytes of ~/.Trash and whether
-// the result is approximate (true when the 2s timeout was reached).
+// the result is approximate (true when the 2s timeout was reached or any entry
+// could not be read).
 func collectTrashSize() (uint64, bool) {
 	trashSizeCacheMu.Lock()
 	if !trashSizeCachedAt.IsZero() && time.Since(trashSizeCachedAt) < trashSizeCacheTTL {
@@ -651,17 +680,23 @@ func collectTrashSize() (uint64, bool) {
 func scanTrashSize() (uint64, bool) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return 0, false
+		return 0, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	var total uint64
+	var incomplete bool
 	trashPath := filepath.Join(home, ".Trash")
-	_ = filepath.WalkDir(trashPath, func(_ string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(trashPath, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return fs.SkipAll
 		}
 		if err != nil {
+			// An absent Trash is empty. Other errors leave some of the
+			// requested tree unmeasured.
+			if path != trashPath || d != nil || !errors.Is(err, fs.ErrNotExist) {
+				incomplete = true
+			}
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
@@ -670,9 +705,11 @@ func scanTrashSize() (uint64, bool) {
 		if !d.IsDir() {
 			if info, err := d.Info(); err == nil {
 				total += uint64(info.Size())
+			} else {
+				incomplete = true
 			}
 		}
 		return nil
 	})
-	return total, ctx.Err() != nil
+	return total, incomplete || ctx.Err() != nil
 }
