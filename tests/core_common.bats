@@ -25,6 +25,22 @@ setup() {
     [ "$result" = $'⠖\n⠲\n⠴\n⠦' ]
 }
 
+@test "Chinese terminal printf preserves spinner assignments" {
+    # shellcheck disable=SC2016  # The inner Bash reads its own variables.
+    run env MOLE_ZH_DISABLE= PROJECT_ROOT="$PROJECT_ROOT" \
+        /usr/bin/script -q /dev/null /bin/bash --noprofile --norc -c '
+            set -eu
+            source "$PROJECT_ROOT/lib/core/locale_zh_CN.sh"
+            printf -v spinner_label "Cleaning %s %d/%d" "User app cache" 1 2
+            [[ "$spinner_label" == "Cleaning User app cache 1/2" ]]
+            printf "%s\n" "Clean Your Mac"
+        ' < /dev/null
+
+    [ "$status" -eq 0 ] || return 1
+    [[ "$output" == *"清理 Mac"* ]] || return 1
+    [[ "$output" != *"Cleaning User app cache"* ]]
+}
+
 @test "format_spinner_message fits a CJK name by display width in both locales" {
     local locale
     for locale in C en_US.UTF-8; do

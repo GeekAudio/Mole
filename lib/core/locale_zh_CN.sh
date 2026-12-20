@@ -341,7 +341,9 @@ echo() {
 }
 
 printf() {
-    if [[ -n "${MOLE_ZH_DISABLE:-}" || ! -t 1 ]] || ! mole_zh_maybe_translate "$@"; then
+    # printf -v writes into a caller variable rather than stdout. It must run
+    # in this shell before the translation wrapper declares locals or forks.
+    if [[ "${1:-}" == -v* || -n "${MOLE_ZH_DISABLE:-}" || ! -t 1 ]] || ! mole_zh_maybe_translate "$@"; then
         builtin printf "$@"
         return
     fi
